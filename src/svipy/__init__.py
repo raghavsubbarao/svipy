@@ -5,6 +5,8 @@ from .llm.transformer import (
 )
 
 from .llm.diffusion import (
+    linearNoiseSchedule,
+    trigonometricNoiseSchedule,
     maskedDiscretePath,
     scalarConditionedDiffusionTransformer,
     maskedDiffusionLM,

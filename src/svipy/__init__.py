@@ -32,12 +32,16 @@ from svipy.svi.normflow import (
 from svipy.svi.diffusion import (
     conditionalPath,
     reversedConditionalPath,
-    linearConditionalPath,
+    optimalTransportConditionalPath,
     conditionalFlowMatcher,
+    varPreservingNoiseSchedule,
+    trigonometricVarPreservingNoiseSchedule,
+    cosineDDPMVarPreservingNoiseSchedule,
+    linearVarPreservingNoiseSchedule,
     varPreservingConditionalPath,
-    varPreservingConditionalPathTrigonometric,
-    varPreservingConditionalPathDDPMCosine,
-    varPreservingConditionalPathLinear,
+    # varPreservingConditionalPathTrigonometric,
+    # varPreservingConditionalPathDDPMCosine,
+    # varPreservingConditionalPathLinear,
     conditionalScoreMatcher,
     diffusionSampler
 )

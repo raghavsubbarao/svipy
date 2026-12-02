@@ -9,6 +9,26 @@ from svipy.svi.normflow import timeEmbedding, scalarConditionedNetwork, timeCond
 from svipy.svi.diffusion import noiseSchedule, conditionalPath
 from svipy.llm.transformer import transformerBlock
 
+class linearNoiseSchedule(noiseSchedule):
+    def __init__(self):
+        super(linearNoiseSchedule, self).__init__()
+
+    def alpha(self, t):
+        return 1. - t
+
+    def dalpha(self, t):
+        return -torch.ones_like(t)
+
+class trigonometricNoiseSchedule(noiseSchedule):
+    def __init__(self):
+        super(trigonometricNoiseSchedule, self).__init__()
+
+    def alpha(self, t):
+        return torch.cos(t * torch.pi / 2.)
+
+    def dalpha(self, t):
+        return -torch.sin(t * torch.pi / 2.) * torch.pi / 2.
+
 class maskedDiscretePath(torch.nn.Module):
     def __init__(self, schedule: noiseSchedule, vocabSize: int, tEps: float=1e-3):
         super(maskedDiscretePath, self).__init__()
@@ -19,11 +39,10 @@ class maskedDiscretePath(torch.nn.Module):
 
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor, protect=None):
         tx = self._expand(t, xNoise)
-        u = torch.rand(xData.shape[0], device=self.device)  # sample the times
-        xt = torch.where(u < self.schedule.alpha(tx), xData, xNoise)
+        xt = torch.where(xNoise < self.schedule.alpha(tx), xData, self.maskIndex)
         if protect is not None:
             xt = torch.where(protect, xData, xt)
-        return xt
+        return xt, (xt == self.maskIndex)
 
     def revealProbability(self, s: torch.Tensor, t: torch.Tensor):
         assert (s <= t).all()
@@ -31,7 +50,7 @@ class maskedDiscretePath(torch.nn.Module):
         return (alpha_s - alpha_t) / (1. - alpha_t)
 
     def elboWeight(self, t: torch.Tensor):
-        t = t.clamp(min=1. - self.tEps)
+        t = t.clamp(min=self.tEps)
         return -self.schedule.dalpha(t) / (1. - self.schedule.alpha(t))
 
     @staticmethod

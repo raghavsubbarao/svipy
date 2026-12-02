@@ -19,6 +19,7 @@ class linearNoiseSchedule(noiseSchedule):
     def dalpha(self, t):
         return -torch.ones_like(t)
 
+
 class trigonometricNoiseSchedule(noiseSchedule):
     def __init__(self):
         super(trigonometricNoiseSchedule, self).__init__()
@@ -28,6 +29,7 @@ class trigonometricNoiseSchedule(noiseSchedule):
 
     def dalpha(self, t):
         return -torch.sin(t * torch.pi / 2.) * torch.pi / 2.
+
 
 class maskedDiscretePath(torch.nn.Module):
     def __init__(self, schedule: noiseSchedule, vocabSize: int, tEps: float=1e-3):
@@ -88,12 +90,14 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         x = self.lnorm(x)
         return self.ffOut(x)  # return the logits
 
+
 class maskedDiffusionLM(baseTorchModel):
     def __init__(self, pathGenerator: maskedDiscretePath, scoreField: timeConditionedField):
         super(maskedDiffusionLM, self).__init__()
 
     def computeLoss(self, data) -> dict:
         pass
+
 
 class maskedDiffusionSampler(torch.nn.Module):
     def __init__(self, scoreField: timeConditionedField, path: maskedDiscretePath, tEps: float=1e-3):

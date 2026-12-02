@@ -6,7 +6,7 @@ from .llm.transformer import (
 
 from .llm.diffusion import (
     maskedDiscretePath,
-    scalarConditionedTransformer,
+    scalarConditionedDiffusionTransformer,
     maskedDiffusionLM,
     maskedDiffusionSampler
 )

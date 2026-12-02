@@ -4,21 +4,26 @@ from typing import Tuple, List  # Optional, Iterable, Union, overload, Tuple, Li
 # import numpy as np
 import torch
 
-from svipy import conditionalPath, timeConditionedField
 from svipy.model import baseTorchModel
-from svipy.svi.normflow import scalarConditionedNetwork, timeEmbedding
-from svipy.svi.diffusion import noiseSchedule
+from svipy.svi.normflow import timeEmbedding, scalarConditionedNetwork, timeConditionedField
+from svipy.svi.diffusion import noiseSchedule, conditionalPath
 from svipy.llm.transformer import transformerBlock
 
-class maskedDiscretePath:
+class maskedDiscretePath(torch.nn.Module):
     def __init__(self, schedule: noiseSchedule, vocabSize: int, tEps: float=1e-3):
+        super(maskedDiscretePath, self).__init__()
         self.schedule = schedule
         self.maskIndex = vocabSize
         self.nTokens = vocabSize + 1
         self.tEps = tEps
 
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor, protect=None):
-        pass
+        tx = self._expand(t, xNoise)
+        u = torch.rand(xData.shape[0], device=self.device)  # sample the times
+        xt = torch.where(u < self.schedule.alpha(tx), xData, xNoise)
+        if protect is not None:
+            xt = torch.where(protect, xData, xt)
+        return xt
 
     def revealProbability(self, s: torch.Tensor, t: torch.Tensor):
         assert (s <= t).all()
@@ -26,15 +31,20 @@ class maskedDiscretePath:
         return (alpha_s - alpha_t) / (1. - alpha_t)
 
     def elboWeight(self, t: torch.Tensor):
-        t = min(t, 1. - self.tEps)
+        t = t.clamp(min=1. - self.tEps)
         return -self.schedule.dalpha(t) / (1. - self.schedule.alpha(t))
 
+    @staticmethod
+    def _expand(t, x):
+        assert t.dim() == 1 and t.shape[0] == x.shape[0]
+        return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
-class scalarConditionedTransformer(scalarConditionedNetwork):
+
+class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def __init__(self, vocabSize, embedDim, contextLength, nHeads, nLayers, dropout,
-                 bias:bool=False, isCausal: bool=True):
-        super(scalarConditionedNetwork, self).__init__()
-        self.wordEmbed = torch.nn.Embedding(vocabSize, embedDim)
+                 bias:bool=False, isCausal: bool=False):
+        super(scalarConditionedDiffusionTransformer, self).__init__()
+        self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
         self.posnEmbed = torch.nn.Embedding(contextLength, embedDim)
         self.dropout = torch.nn.Dropout(dropout)
 
@@ -60,14 +70,14 @@ class scalarConditionedTransformer(scalarConditionedNetwork):
         return self.ffOut(x)  # return the logits
 
 class maskedDiffusionLM(baseTorchModel):
-    def __init__(self, pathGenerator: conditionalPath, scoreField: timeConditionedField):
+    def __init__(self, pathGenerator: maskedDiscretePath, scoreField: timeConditionedField):
         super(maskedDiffusionLM, self).__init__()
 
     def computeLoss(self, data) -> dict:
         pass
 
 class maskedDiffusionSampler(torch.nn.Module):
-    def __init__(self, scoreField: timeConditionedField, path: conditionalPath, tEps: float=1e-3):
+    def __init__(self, scoreField: timeConditionedField, path: maskedDiscretePath, tEps: float=1e-3):
         super(maskedDiffusionSampler, self).__init__()
         self.field = scoreField
         self.path = path

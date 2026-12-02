@@ -23,15 +23,15 @@ class transformerBlock(torch.nn.Module):
 
     def forward(self, x):
         shortcut = x  # skip connection
-        y = self.mha(x)  # attention: b x nTokens x embedDim
-        y = self.norm1(y)    # layer norm: b x nTokens x embedDim
+        y = self.norm1(x)  # layer norm: b x nTokens x embedDim
+        y = self.mha(y)  # attention: b x nTokens x embedDim
         if self.dropout:
             y = self.dropout(y)  # dropout: b x nTokens x embedDim
         y = y + shortcut     # Add the skip connection
 
         shortcut = y  # skip connection
+        y = self.norm2(y)  # layer norm: b x nTokens x embedDim
         y = self.mlp(y)  # feed-forward: b x nTokens x embedDim
-        y = self.norm2(y)    # layer norm: b x nTokens x embedDim
         if self.dropout:
             y = self.dropout(y)  # dropout: b x nTokens x embedDim
         y = y + shortcut     # Add the skip connection

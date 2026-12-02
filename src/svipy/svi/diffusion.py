@@ -88,15 +88,15 @@ class conditionalPath(torch.nn.Module, abc.ABC):
 
 class reversedConditionalPath(conditionalPath):
     """
-    Presents a wrapped conditionalPath under the opposite time convention -
-    t=0 becomes t=1 and vice versa - without touching the wrapped path's
+    Presents a wrapped conditionalPath under the opposite time convention
+    - t=0 becomes t=1 and vice versa - without touching the wrapped path's
     own formulas. Used to adapt paths written in the standard diffusion
-    convention (t=0 data, t=1 noise - e.g. varPreservingConditionalPath
-    and its subclasses) to the flow matching convention and
-    continuousNormFlow.generate()/interpolate() assume (t=0 noise, t=1
-    data), while leaving the wrapped path available in its native form
-    for diffusion-specific use (noise schedules, SNR weighting, etc.)
-    that wants the original convention.
+    convention (t=0 data, t=1 noise - e.g. varPreservingConditionalPath and
+    its subclasses) to the flow matching convention and
+    continuousNormFlow.generate()/interpolate() assume (t=0 noise, t=1 data),
+    while leaving the wrapped path available in its native form for diffusion
+    -specific use (noise schedules, SNR weighting, etc.)that wants the
+    original convention.
     """
     def __init__(self, path: conditionalPath):
         super(reversedConditionalPath, self).__init__(path.schedule)

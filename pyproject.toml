@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-notebooks = ["pandas>=2.2", "ipykernel"]
+notebooks = ["pandas>=2.2", "ipykernel", "ipywidgets>=8"]
 
 [project.urls]
 Homepage = "https://github.com/raghavsubbarao/svipy"

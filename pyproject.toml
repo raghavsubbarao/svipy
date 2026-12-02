@@ -22,6 +22,7 @@ dependencies = [
 
 [project.optional-dependencies]
 notebooks = ["pandas>=2.2", "ipykernel", "ipywidgets>=8"]
+dev = ["pytest>=8"]
 
 [project.urls]
 Homepage = "https://github.com/raghavsubbarao/svipy"
@@ -31,3 +32,6 @@ where = ["src"]
 
 # NOTE: torch/torchvision must come from the CUDA 11.8 index, not PyPI:
 #   uv pip install --index-url https://download.pytorch.org/whl/cu118 --extra-index-url https://pypi.org/simple -index-strategy unsafe-best-match -e ".[notebooks]"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

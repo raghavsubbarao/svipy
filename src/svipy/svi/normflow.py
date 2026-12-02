@@ -685,7 +685,7 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
             # dims has nStages+1 entries (0..nStages) - the bottleneck width is
             # dims[nStages] == dims[-1], same value self.bottleneck itself uses.
             self.sha = multiHeadAttentionTorchSDP(dims[nStages], dims[nStages], 4,
-                                                  bias=True, is_causal=False)
+                                                  bias=True, isCausal=False)
             # pre-norm before the attention residual, standard transformer-block
             # practice - without it the un-normalized bottleneck activations
             # (already FiLM-scaled, arbitrary magnitude) feed straight into the
@@ -788,7 +788,7 @@ class convolutionalAttention(torch.nn.Module):
     def __init__(self, c_in: int, c_out: int, nHeads: int):
         super(convolutionalAttention, self).__init__()
         self.norm = torch.nn.GroupNorm(num_groups=8, num_channels=c_in)
-        self.mha = multiHeadAttentionTorchSDP(c_in, c_out, nHeads, bias=True, is_causal=False)
+        self.mha = multiHeadAttentionTorchSDP(c_in, c_out, nHeads, bias=True, isCausal=False)
 
         torch.nn.init.zeros_(self.mha.ff.weight)
         torch.nn.init.zeros_(self.mha.ff.bias)

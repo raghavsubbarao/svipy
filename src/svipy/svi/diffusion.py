@@ -11,6 +11,13 @@ from svipy.svi.normflow import timeConditionedField
 #     Abstract base classes     #
 #################################
 class noiseSchedule(abc.ABC):
+    """
+    Base cass for a noise schedule that works across flow matching,
+    diffusion and discrete diffusion. alpha is ALWAYS assumed to be
+    the weight applied to the data!
+    For flow matching, alpha(0)=0
+    For score matching, alpha(0) = 1.
+    """
     def __init__(self):
         pass
 
@@ -22,6 +29,15 @@ class noiseSchedule(abc.ABC):
     def dalpha(self, t):
         pass
 
+
+class normalNoiseSchedule(noiseSchedule, abc.ABC):
+    """
+    Normal noise schedule for continuous time diffusion. Still abstract but
+    defines a sigma which is ALWAYS assumed to be the scale of the noise.
+    """
+    def __init__(self):
+        super(normalNoiseSchedule, self).__init__()
+
     @abc.abstractmethod
     def sigma(self, t):
         pass
@@ -32,14 +48,18 @@ class noiseSchedule(abc.ABC):
 
 
 class conditionalPath(torch.nn.Module, abc.ABC):
-    def __init__(self, schedule: noiseSchedule):
+    """
+    A base class for sampling a path between noise and data given a time.
+    Returns the necessary target (flow, score) based on the model.
+    """
+    def __init__(self, schedule: normalNoiseSchedule):
         super(conditionalPath, self).__init__()
         self.schedule = schedule
         self.reverseSign = 1.
 
     @abc.abstractmethod
     def forward(self, xNoise, xData, t) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Return (x_t, u_t): interpolated point and its target velocity."""
+        """Return (x_t, u_t): interpolated point and target (velocity/score)."""
         pass
 
     def generate(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
@@ -51,7 +71,7 @@ class conditionalPath(torch.nn.Module, abc.ABC):
         """
         return self.forward(xNoise, xData, t)[0]
 
-    def velocity(self, xn: torch.Tensor, xd: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    def target(self, xn: torch.Tensor, xd: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """
         :param xn: B x ... tensor where B=batch_size
         :param xd:
@@ -63,7 +83,7 @@ class conditionalPath(torch.nn.Module, abc.ABC):
     @staticmethod
     def _expand(t, x):
         assert t.dim() == 1 and t.shape[0] == x.shape[0]
-        return t.view(t.shape[0], *([1] * (x.dim() - 1))) if t.dim() == 1 else t
+        return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
 
 class reversedConditionalPath(conditionalPath):
@@ -79,7 +99,7 @@ class reversedConditionalPath(conditionalPath):
     that wants the original convention.
     """
     def __init__(self, path: conditionalPath):
-        super(reversedConditionalPath, self).__init__()
+        super(reversedConditionalPath, self).__init__(path.schedule)
         self.path = path
 
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -90,7 +110,13 @@ class reversedConditionalPath(conditionalPath):
 #################################
 #         Flow Matching         #
 #################################
-class optimalTransportNoiseSchedule(noiseSchedule, abc.ABC):
+class optimalTransportNoiseSchedule(normalNoiseSchedule, abc.ABC):
+    """
+    Optimal transport noise schedules for flow matching.
+    Given alpha, sigma(t) = 1 - alpha(t)
+    Furthermore, since these are specific to flow matching
+    t=0 corresponds to noise => alpha(0)=0, sigma(0)=1
+    """
     def __init__(self):
         super(optimalTransportNoiseSchedule, self).__init__()
 
@@ -103,6 +129,11 @@ class optimalTransportNoiseSchedule(noiseSchedule, abc.ABC):
 
 
 class linearOTNoiseSchedule(optimalTransportNoiseSchedule):
+    """
+    Linear optimal transport noise schedules
+    alpha:[0, 1] -> (0, 1)  alpha(t)=t
+    Sigma is redefined to reach a minimum of sigma_min at t=1
+    """
     def __init__(self, sigmaMin=1.0e-4):
         super(linearOTNoiseSchedule, self).__init__()
         self.sigmaMin = sigmaMin
@@ -132,8 +163,8 @@ class optimalTransportConditionalPath(conditionalPath):
         :return: tensor of size (B,...) xt and velocities
         """
         tx = self._expand(t, xNoise)
-        return (self.schedule.alpha(t) * xData + self.schedule.sigma(t) * xNoise,
-                self.schedule.dalpha(t) * xData + self.schedule.dsigma(t) * xNoise)
+        return (self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise,
+                self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise)
 
 
 class conditionalFlowMatcher(baseTorchModel):
@@ -157,7 +188,13 @@ class conditionalFlowMatcher(baseTorchModel):
 #################################
 #           Diffusion           #
 #################################
-class varPreservingNoiseSchedule(noiseSchedule, abc.ABC):
+class varPreservingNoiseSchedule(normalNoiseSchedule, abc.ABC):
+    """
+    VAR preserving noise schedules - mainly for score matching.
+    Given alpha, alpha(t)^2 + sigma(t)^2 = 1
+    Furthermore, since these follow the score matching convention
+    t=0, corresponds to data => alpha(0)=1, sigma(0)=0
+    """
     def __init__(self):
         super(varPreservingNoiseSchedule, self).__init__()
 
@@ -238,12 +275,12 @@ class varPreservingConditionalPath(conditionalPath):
                  (and of conditionalFlowMatcher/continuousNormFlow, which assume
                  t=0 is noise, t=1 is data) - wrap with reversedConditionalPath to
                  present this path for flow matching
-        :return: tensor of size (B,) of inverse log determinant of the Jacobians
+        :return: tensor of size (B,...) xt and scores
         """
         tx = self._expand(t, xNoise)
         xt = self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise
         if self.target == 'velocity':
-            target = self.sechedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
+            target = self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
         elif self.target == 'score':
             # the score is given by -xn/sigma(t), but we return -xn as
             # the regression target. this is to avoid the loss driven by
@@ -264,8 +301,6 @@ class conditionalScoreMatcher(baseTorchModel):
         self.pathGenerator = pathGenerator
         self.scoreField = scoreField
         self.sampling = sampling
-        if reweight:
-            assert isinstance(pathGenerator, varPreservingConditionalPath), 'SNR reweighting requires a VAR preserving conditional path'
         self.reweight = reweight
 
     def computeLoss(self, data) -> dict:
@@ -286,7 +321,8 @@ class conditionalScoreMatcher(baseTorchModel):
 
         if self.reweight:
             alpha = self.pathGenerator.schedule.alpha(t)
-            snr = (alpha ** 2) / (1 - alpha ** 2).clamp(min=1e-8)
+            sigma = self.pathGenerator.schedule.sigma(t)
+            snr = (alpha ** 2) / (sigma ** 2).clamp(min=1e-8)
             gamma = 5.0  # Hang et al.'s recommended default
             weight = torch.clamp(snr, max=gamma) / snr.clamp(min=1e-8)
         else:

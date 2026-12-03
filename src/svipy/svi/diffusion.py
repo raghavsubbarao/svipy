@@ -371,19 +371,21 @@ class diffusionSampler(torch.nn.Module):
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
 
         wasTraining = self.field.training
-        self.field.eval()
+        try:
+            self.field.eval()
 
-        # alpha/sigma depend only on the time steps which are known
-        # upfront so we compute them in a single vectorized call
-        times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
-        alphas = self.path.schedule.alpha(times)
-        sigmas = self.path.schedule.sigma(times)
+            # alpha/sigma depend only on the time steps which are known
+            # upfront so we compute them in a single vectorized call
+            times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
+            alphas = self.path.schedule.alpha(times)
+            sigmas = self.path.schedule.sigma(times)
 
-        xs = xt
-        for i in range(nSteps):
-            xs = self._step(xs, alphas[i + 1], alphas[i], sigmas[i + 1], sigmas[i], times[i], lamda)
+            xs = xt
+            for i in range(nSteps):
+                xs = self._step(xs, alphas[i + 1], alphas[i], sigmas[i + 1], sigmas[i], times[i], lamda)
+        finally:
+            self.field.train(wasTraining)
 
-        self.field.train(wasTraining)
         return xs
 
     def forward(self, xt: torch.Tensor, s: float, t: float, lamda: float, nSteps: int) -> torch.Tensor:

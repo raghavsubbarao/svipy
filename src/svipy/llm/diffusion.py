@@ -169,16 +169,17 @@ class maskedDiffusionLMSampler(torch.nn.Module):
         assert (s < t), f"s={s}, t={t} left no room between them"
 
         wasTraining = self.field.training
-        self.field.eval()
+        try:
+            self.field.eval()
+            times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=torch.float)
+            revealProbs = self.path.revealProbability(times[1:], times[:-1])   # all steps, one call
 
-        times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=torch.float)
-        revealProbs = self.path.revealProbability(times[1:], times[:-1])   # all steps, one call
+            xs = xt
+            for i in range(nSteps):
+                xs = self._step(xs, revealProbs[i], times[i])
+        finally:
+            self.field.train(wasTraining)
 
-        xs = xt
-        for i in range(nSteps):
-            xs = self._step(xs, revealProbs[i], times[i])
-
-        self.field.train(wasTraining)
         return xs
 
     def forward(self, xt: torch.Tensor, s: float, t: float, nSteps: int) -> torch.Tensor:

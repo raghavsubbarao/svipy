@@ -62,19 +62,19 @@ class maskedDiscretePath(torch.nn.Module):
 
 
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
-    def __init__(self, vocabSize, embedDim, contextLength, nHeads, nLayers, dropout,
-                 bias:bool=False, isCausal: bool=False):
+    def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
+                 nLayers: int, dropout: float = 0., bias:bool=False, isCausal: bool=False):
         super(scalarConditionedDiffusionTransformer, self).__init__()
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
-        self.posnEmbed = torch.nn.Embedding(contextLength, embedDim)
-        self.dropout = torch.nn.Dropout(dropout)
+        self.positionEmbed = torch.nn.Embedding(contextLength, embedDim)
+        self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
         # transformer blocks
         self.blocks = torch.nn.Sequential(*[transformerBlock(embedDim, contextLength,
                                                              nHeads, dropout, bias, isCausal)
                                             for _ in range(nLayers)])
 
-        self.lnorm = torch.nn.LayerNorm(embedDim)
+        self.norm = torch.nn.LayerNorm(embedDim)
         self.ffOut = torch.nn.Linear(embedDim, vocabSize, bias=False)
 
     def filmDims(self) -> List[int]:
@@ -83,21 +83,34 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding):
         _, seqLen = z.shape
         wordEmbeds = self.wordEmbed(z)
-        posnEmbeds = self.posnEmbed(torch.arange(seqLen, device=z.device))
-        x = wordEmbeds + posnEmbeds
-        x = self.dropout(x)
+        positionEmbeds = self.positionEmbed(torch.arange(seqLen, device=z.device))
+        x = wordEmbeds + positionEmbeds
+        if self.dropout:
+            x = self.dropout(x)
         x = self.blocks(x)
-        x = self.lnorm(x)
+        x = self.norm(x)
         return self.ffOut(x)  # return the logits
 
 
 class maskedDiffusionLM(baseTorchModel):
     def __init__(self, pathGenerator: maskedDiscretePath, scoreField: timeConditionedField):
         super(maskedDiffusionLM, self).__init__()
+        self.pathGenerator = pathGenerator
+        self.scoreField = scoreField
+
 
     def computeLoss(self, data) -> dict:
-        pass
+        Xd, Xc = data[0].to(self.device), data[1].to(self.device)
+        Xn = torch.rand_like(Xd, device=self.device)
+        t = torch.rand(Xd.shape[0], device=self.device)
 
+        Xt, Xm = self.pathGenerator(Xn, Xd, t, Xc)
+        Xs = self.scoreField(Xt, t)
+
+        totalLoss = torch.binary_cross_entropy_with_logits(Xs, Xd)
+        totalLoss = torch.where(Xm, 0, totalLoss)
+        totalLoss = torch.sum(totalLoss, dim=1) * self.pathGenerator.elboWeight(t)
+        return {"totalLoss": torch.mean(totalLoss)}
 
 class maskedDiffusionSampler(torch.nn.Module):
     def __init__(self, scoreField: timeConditionedField, path: maskedDiscretePath, tEps: float=1e-3):

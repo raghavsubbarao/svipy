@@ -309,12 +309,12 @@ class conditionalScoreMatcher(baseTorchModel):
 
         if self.sampling == 'uniform':
             t = torch.rand(Xd.shape[0], device=self.device)
-            q_t = torch.ones_like(t)
+            qt = torch.ones_like(t)
         else:
             # oversample near t=1 via a Beta-like skew; q(t) is this density
-            u = torch.rand(Xd.shape[0], device=self.device)
-            t = 1 - (1 - u) * (1 - u)  # skews samples toward 1; q(t) = 2(1-t)
-            q_t = 2 * (1 - t) + 1e-4  # avoid div-by-zero right at t=1
+            t = torch.rand(Xd.shape[0], device=self.device)
+            t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
+            qt = 2 * (1 - t) + 1e-4  # avoid div-by-zero right at t=1
 
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)
@@ -329,7 +329,7 @@ class conditionalScoreMatcher(baseTorchModel):
             weight = torch.ones_like(t)
 
         perExample = torch.sum(torch.square(Vt - Ut).flatten(start_dim=1), dim=1)
-        totalLoss = torch.mean(weight * perExample / q_t)
+        totalLoss = torch.mean(weight * perExample / qt)
 
         return {"totalLoss": totalLoss}
 

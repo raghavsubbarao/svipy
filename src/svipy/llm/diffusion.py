@@ -99,18 +99,51 @@ class maskedDiffusionLM(baseTorchModel):
         self.scoreField = scoreField
 
 
+    @staticmethod
+    def _unpackBatch(data):
+        """
+        Accepts either a plain (B, L) token tensor (unconditional pretraining)
+        or a (tokens, protect) pair where protect is a (B, L) bool mask of
+        positions that are never corrupted (e.g. the prompt) or None.
+        """
+        if torch.is_tensor(data):
+            return data, None
+        Xd = data[0]
+        Xprotect = data[1] if len(data) > 1 else None
+        return Xd, Xprotect
+
     def computeLoss(self, data) -> dict:
-        Xd, Xprotect = data[0].to(self.device), data[1].to(self.device)
+        Xd, Xprotect = self._unpackBatch(data)
+        Xd = Xd.to(self.device)
+        if Xprotect is not None:
+            Xprotect = Xprotect.to(self.device)
+
         Xn = torch.rand(Xd.shape, device=self.device)
         t = torch.rand(Xd.shape[0], device=self.device)
 
         Xt, Xm = self.pathGenerator(Xn, Xd, t, Xprotect)
         Xlogit = self.scoreField(Xt, t)
 
-        totalLoss = torch.nn.functional.cross_entropy(torch.transpose(Xlogit, 1, 2), Xd, reduction='None')
-        totalLoss = torch.where(Xm, totalLoss, 0)
-        totalLoss = torch.sum(totalLoss, dim=1) * self.pathGenerator.elboWeight(t) / (Xd.shape[1] - torch.sum(Xprotect, 1))
-        return {"totalLoss": torch.mean(totalLoss)}
+        # per-token cross entropy against the clean tokens - only masked
+        # positions contribute (unmasked tokens are carried over unchanged)
+        crossEntropy = torch.nn.functional.cross_entropy(torch.transpose(Xlogit, 1, 2), Xd, reduction='none')
+        crossEntropy = torch.where(Xm, crossEntropy, 0.)
+
+        # normalise by the number of tokens that COULD have been masked (not
+        # the number that were - that varies with t and would break the ELBO)
+        # clamp guards against a row that is entirely prompt
+        if Xprotect is None:
+            nFree = torch.full((Xd.shape[0],), Xd.shape[1], device=self.device, dtype=crossEntropy.dtype)
+        else:
+            nFree = (Xd.shape[1] - torch.sum(Xprotect, 1)).clamp(min=1).to(crossEntropy.dtype)
+
+        totalLoss = torch.sum(crossEntropy, dim=1) * self.pathGenerator.elboWeight(t) / nFree
+
+        # unweighted, lower variance diagnostic: mean CE over masked tokens
+        maskedCrossEntropy = torch.sum(crossEntropy) / torch.sum(Xm).clamp(min=1)
+
+        return {"totalLoss": torch.mean(totalLoss),
+                "maskedCrossEntropy": maskedCrossEntropy}
 
 class maskedDiffusionSampler(torch.nn.Module):
     def __init__(self, scoreField: timeConditionedField, path: maskedDiscretePath, tEps: float=1e-3):

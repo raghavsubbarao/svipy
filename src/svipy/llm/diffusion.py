@@ -100,16 +100,16 @@ class maskedDiffusionLM(baseTorchModel):
 
 
     def computeLoss(self, data) -> dict:
-        Xd, Xc = data[0].to(self.device), data[1].to(self.device)
-        Xn = torch.rand_like(Xd, device=self.device)
+        Xd, Xprotect = data[0].to(self.device), data[1].to(self.device)
+        Xn = torch.rand(Xd.shape, device=self.device)
         t = torch.rand(Xd.shape[0], device=self.device)
 
-        Xt, Xm = self.pathGenerator(Xn, Xd, t, Xc)
-        Xs = self.scoreField(Xt, t)
+        Xt, Xm = self.pathGenerator(Xn, Xd, t, Xprotect)
+        Xlogit = self.scoreField(Xt, t)
 
-        totalLoss = torch.binary_cross_entropy_with_logits(Xs, Xd)
-        totalLoss = torch.where(Xm, 0, totalLoss)
-        totalLoss = torch.sum(totalLoss, dim=1) * self.pathGenerator.elboWeight(t)
+        totalLoss = torch.nn.functional.cross_entropy(torch.transpose(Xlogit, 1, 2), Xd, reduction='None')
+        totalLoss = torch.where(Xm, totalLoss, 0)
+        totalLoss = torch.sum(totalLoss, dim=1) * self.pathGenerator.elboWeight(t) / (Xd.shape[1] - torch.sum(Xprotect, 1))
         return {"totalLoss": torch.mean(totalLoss)}
 
 class maskedDiffusionSampler(torch.nn.Module):

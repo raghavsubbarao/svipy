@@ -154,9 +154,7 @@ class maskedDiffusionLMSampler(torch.nn.Module):
         self.field = scoreField
         self.path = path
 
-    def _step(self, xt: torch.Tensor, alpha_s: torch.Tensor,
-              alpha_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        revealProb = (alpha_s - alpha_t) / (1. - alpha_t)
+    def _step(self, xt: torch.Tensor, revealProb, t: torch.Tensor) -> torch.Tensor:
         logits = self.field(xt, t)   # B x T x V
         sampleTokens = torch.distributions.Categorical(logits=logits).sample()
 
@@ -168,19 +166,19 @@ class maskedDiffusionLMSampler(torch.nn.Module):
     @torch.no_grad()
     def interpolate(self, xt: torch.Tensor, s: float, t: float,
                     nSteps: int) -> torch.Tensor:
-        assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
+        assert (s < t), f"s={s}, t={t} left no room between them"
 
+        wasTraining = self.field.training
         self.field.eval()
 
-        # alpha depends only on the time steps which are known upfront
-        # so we compute them in a single vectorized call here
         times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=torch.float)
-        alphas = self.path.schedule.alpha(times)
+        revealProbs = self.path.revealProbability(times[1:], times[:-1])   # all steps, one call
 
         xs = xt
         for i in range(nSteps):
-            xs = self._step(xs, alphas[i + 1], alphas[i], times[i])
+            xs = self._step(xs, revealProbs[i], times[i])
 
+        self.field.train(wasTraining)
         return xs
 
     def forward(self, xt: torch.Tensor, s: float, t: float, nSteps: int) -> torch.Tensor:

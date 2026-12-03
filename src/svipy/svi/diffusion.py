@@ -370,6 +370,7 @@ class diffusionSampler(torch.nn.Module):
         t = min(t, 1. - self.tEps)
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
 
+        wasTraining = self.field.training
         self.field.eval()
 
         # alpha/sigma depend only on the time steps which are known
@@ -382,6 +383,7 @@ class diffusionSampler(torch.nn.Module):
         for i in range(nSteps):
             xs = self._step(xs, alphas[i + 1], alphas[i], sigmas[i + 1], sigmas[i], times[i], lamda)
 
+        self.field.train(wasTraining)
         return xs
 
     def forward(self, xt: torch.Tensor, s: float, t: float, lamda: float, nSteps: int) -> torch.Tensor:

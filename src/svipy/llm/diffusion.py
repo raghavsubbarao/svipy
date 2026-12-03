@@ -109,33 +109,34 @@ class maskedDiffusionLM(baseTorchModel):
         if torch.is_tensor(data):
             return data, None
         Xd = data[0]
-        Xprotect = data[1] if len(data) > 1 else None
-        return Xd, Xprotect
+        protect = data[1] if len(data) > 1 else None
+        return Xd, protect
 
     def computeLoss(self, data) -> dict:
-        Xd, Xprotect = self._unpackBatch(data)
+        Xd, protect = self._unpackBatch(data)
         Xd = Xd.to(self.device)
-        if Xprotect is not None:
-            Xprotect = Xprotect.to(self.device)
+        if protect is not None:
+            protect = protect.to(self.device)
 
         Xn = torch.rand(Xd.shape, device=self.device)
         t = torch.rand(Xd.shape[0], device=self.device)
 
-        Xt, Xm = self.pathGenerator(Xn, Xd, t, Xprotect)
-        Xlogit = self.scoreField(Xt, t)
+        Xt, Xm = self.pathGenerator(Xn, Xd, t, protect)
+        Xlogit = self.scoreField(Xt, t)  # B x T x V
 
         # per-token cross entropy against the clean tokens - only masked
         # positions contribute (unmasked tokens are carried over unchanged)
-        crossEntropy = torch.nn.functional.cross_entropy(torch.transpose(Xlogit, 1, 2), Xd, reduction='none')
+        crossEntropy = torch.nn.functional.cross_entropy(torch.transpose(Xlogit, 1, 2),
+                                                         Xd, reduction='none')
         crossEntropy = torch.where(Xm, crossEntropy, 0.)
 
-        # normalise by the number of tokens that COULD have been masked (not
+        # normalize by the number of tokens that COULD have been masked (not
         # the number that were - that varies with t and would break the ELBO)
-        # clamp guards against a row that is entirely prompt
-        if Xprotect is None:
+        if protect is None:
             nFree = torch.full((Xd.shape[0],), Xd.shape[1], device=self.device, dtype=crossEntropy.dtype)
         else:
-            nFree = (Xd.shape[1] - torch.sum(Xprotect, 1)).clamp(min=1).to(crossEntropy.dtype)
+            # guard against input which is all context
+            nFree = (Xd.shape[1] - torch.sum(protect, 1)).clamp(min=1).to(crossEntropy.dtype)
 
         totalLoss = torch.sum(crossEntropy, dim=1) * self.pathGenerator.elboWeight(t) / nFree
 
@@ -145,44 +146,43 @@ class maskedDiffusionLM(baseTorchModel):
         return {"totalLoss": torch.mean(totalLoss),
                 "maskedCrossEntropy": maskedCrossEntropy}
 
-class maskedDiffusionSampler(torch.nn.Module):
-    def __init__(self, scoreField: timeConditionedField, path: maskedDiscretePath, tEps: float=1e-3):
-        super(maskedDiffusionSampler, self).__init__()
+
+class maskedDiffusionLMSampler(torch.nn.Module):
+    def __init__(self, path: maskedDiscretePath,
+                 scoreField: timeConditionedField, tEps: float=1e-3):
+        super(maskedDiffusionLMSampler, self).__init__()
         self.field = scoreField
         self.path = path
         self.tEps = tEps
 
-    def _step(self, xt: torch.Tensor,
-              alpha_s: torch.Tensor, alpha_t: torch.Tensor,
-              sigma_s: torch.Tensor, sigma_t: torch.Tensor,
-              t: torch.Tensor, lamda: float) -> torch.Tensor:
+    def _step(self, xt: torch.Tensor, alpha_s: torch.Tensor,
+              alpha_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        revealProb = (alpha_s - alpha_t) / (1. - alpha_t)
+        logits = self.field(xt, t)   # B x T x V
+        tokenProbs = torch.nn.functional.softmax(logits, dim=-1)
+        sampleTokens = torch.multinomial(tokenProbs, num_samples=1)
 
-        g = (sigma_s / sigma_t) * torch.sqrt(torch.clamp(1 - alpha_t * alpha_t / (alpha_s * alpha_s), min=0.))
-        c = torch.sqrt(torch.clamp(sigma_s * sigma_s - lamda * lamda * g * g, min=0.))
-        eta = self.field(xt, t)
+        revealMask = torch.rand_like(xt, device=xt.device) < revealProb
 
-        return (alpha_s / alpha_t) * (xt + sigma_t * eta) - c * eta + lamda * g * torch.randn_like(xt, device=xt.device)
+        xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
+        return torch.where(xt != self.path.maskIndex, xt, xSample)
 
     def interpolate(self, xt: torch.Tensor, s: float, t: float,
-                    lamda: float, nSteps: int) -> torch.Tensor:
+                    nSteps: int) -> torch.Tensor:
         s = max(s, self.tEps)
         t = min(t, 1. - self.tEps)
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
 
-        # alpha/sigma depend only on the time steps which are known upfront
-        # so we compute them in a single vectorized call here rather than
-        # computing them within backward. Also avoids computing them twice
-        # (once when the time is at the beginning and the other at the end
-        # of the interval).
+        # alpha depends only on the time steps which are known upfront
+        # so we compute them in a single vectorized call here
         times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
         alphas = self.path.schedule.alpha(times)
-        sigmas = self.path.schedule.sigma(times)
 
         xs = xt
         for i in range(nSteps):
-            xs = self._step(xs, alphas[i + 1], alphas[i], sigmas[i + 1], sigmas[i], times[i], lamda)
+            xs = self._step(xs, alphas[i + 1], alphas[i], times[i])
 
         return xs
 
-    def forward(self, xt: torch.Tensor, s: float, t: float, lamda: float, nSteps: int) -> torch.Tensor:
-        return self.interpolate(xt, s, t, lamda, nSteps)
+    def forward(self, xt: torch.Tensor, s: float, t: float, nSteps: int) -> torch.Tensor:
+        return self.interpolate(xt, s, t, nSteps)

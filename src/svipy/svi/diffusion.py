@@ -335,7 +335,8 @@ class conditionalScoreMatcher(baseTorchModel):
 
 
 class diffusionSampler(torch.nn.Module):
-    def __init__(self, scoreField: timeConditionedField, path: varPreservingConditionalPath, tEps: float=1e-3):
+    def __init__(self, path: varPreservingConditionalPath,
+                 scoreField: timeConditionedField, tEps: float=1e-3):
         super(diffusionSampler, self).__init__()
         self.field = scoreField
         self.path = path
@@ -368,11 +369,8 @@ class diffusionSampler(torch.nn.Module):
         t = min(t, 1. - self.tEps)
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
 
-        # alpha/sigma depend only on the time steps which are known upfront
-        # so we compute them in a single vectorized call here rather than
-        # computing them within backward. Also avoids computing them twice
-        # (once when the time is at the beginning and the other at the end
-        # of the interval).
+        # alpha/sigma depend only on the time steps which are known
+        # upfront so we compute them in a single vectorized call
         times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
         alphas = self.path.schedule.alpha(times)
         sigmas = self.path.schedule.sigma(times)

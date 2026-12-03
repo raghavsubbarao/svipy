@@ -10,7 +10,7 @@ from .llm.diffusion import (
     maskedDiscretePath,
     scalarConditionedDiffusionTransformer,
     maskedDiffusionLM,
-    maskedDiffusionSampler
+    maskedDiffusionLMSampler
 )
 
 from .recurrent.attention import(

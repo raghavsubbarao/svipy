@@ -363,11 +363,14 @@ class diffusionSampler(torch.nn.Module):
 
         return (alpha_s / alpha_t) * (xt + sigma_t * eta) - c * eta + lamda * g * torch.randn_like(xt, device=xt.device)
 
+    @torch.no_grad()
     def interpolate(self, xt: torch.Tensor, s: float, t: float,
                     lamda: float, nSteps: int) -> torch.Tensor:
         s = max(s, self.tEps)
         t = min(t, 1. - self.tEps)
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
+
+        self.field.eval()
 
         # alpha/sigma depend only on the time steps which are known
         # upfront so we compute them in a single vectorized call

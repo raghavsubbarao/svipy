@@ -149,33 +149,32 @@ class maskedDiffusionLM(baseTorchModel):
 
 class maskedDiffusionLMSampler(torch.nn.Module):
     def __init__(self, path: maskedDiscretePath,
-                 scoreField: timeConditionedField, tEps: float=1e-3):
+                 scoreField: timeConditionedField):
         super(maskedDiffusionLMSampler, self).__init__()
         self.field = scoreField
         self.path = path
-        self.tEps = tEps
 
     def _step(self, xt: torch.Tensor, alpha_s: torch.Tensor,
               alpha_t: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         revealProb = (alpha_s - alpha_t) / (1. - alpha_t)
         logits = self.field(xt, t)   # B x T x V
-        tokenProbs = torch.nn.functional.softmax(logits, dim=-1)
-        sampleTokens = torch.multinomial(tokenProbs, num_samples=1)
+        sampleTokens = torch.distributions.Categorical(logits=logits).sample()
 
-        revealMask = torch.rand_like(xt, device=xt.device) < revealProb
+        revealMask = torch.rand(xt.shape, device=xt.device) < revealProb
 
         xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
         return torch.where(xt != self.path.maskIndex, xt, xSample)
 
+    @torch.no_grad()
     def interpolate(self, xt: torch.Tensor, s: float, t: float,
                     nSteps: int) -> torch.Tensor:
-        s = max(s, self.tEps)
-        t = min(t, 1. - self.tEps)
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
+
+        self.field.eval()
 
         # alpha depends only on the time steps which are known upfront
         # so we compute them in a single vectorized call here
-        times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
+        times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=torch.float)
         alphas = self.path.schedule.alpha(times)
 
         xs = xt

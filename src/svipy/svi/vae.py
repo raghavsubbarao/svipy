@@ -92,7 +92,7 @@ class variationalAutoencoder(baseTorchModel):
     but can also act as a beta VAE
     """
     def __init__(self, encoder: vaeEncoder, decoder: vaeDecoder, beta: float = 1.0,
-                 prior: normFlowPrior = None, posterior: normFlowPosterior = None,
+                 prior: normFlowPrior | None = None, posterior: normFlowPosterior | None = None,
                  kineticEnergyWeight: float = 0.0, **kwargs):
         # initialization
         super(variationalAutoencoder, self).__init__(**kwargs)
@@ -102,11 +102,15 @@ class variationalAutoencoder(baseTorchModel):
         self.register_module('decoder_module', self.decoder.module)
 
         self.prior = prior
-        if prior is not None:
+        if prior is None:
+            pass
+        else:
             self.register_module('prior_module', self.prior.flow)
 
         self.posterior = posterior
-        if posterior is not None:
+        if posterior is None:
+            pass
+        else:
             self.register_module('posterior_module', self.posterior.flow)
 
         # beta = 1.0 for the original [Kingma,Welling 2013] version but can
@@ -121,14 +125,14 @@ class variationalAutoencoder(baseTorchModel):
         self.kineticEnergyWeight = kineticEnergyWeight
 
     def encode(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        zparams = self.encoder(x)
-        mean, logVar = torch.split(zparams, split_size_or_sections=zparams.shape[1] // 2, dim=1)
+        zParams = self.encoder(x)
+        mean, logVar = torch.split(zParams, split_size_or_sections=zParams.shape[1] // 2, dim=1)
         return mean, logVar
 
     def decode(self, z: torch.Tensor) -> torch.Tensor:
         return self.decoder(z)
 
-    def forward(self, inputs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def forward(self, inputs: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         zMean, zLogVar = self.encode(inputs)  # get the mean and variance
         z0 = self.encoder.sampleLatent(zMean, zLogVar)
 
@@ -232,7 +236,7 @@ class vaeVectorQuantizer(torch.nn.Module):
         distances += torch.sum(self.embeddings * self.embeddings, dim=0, keepdim=True)
 
         # Derive the indices for minimum distances.
-        return torch.argmin(distances, axis=1)
+        return torch.argmin(distances, dim=1)
 
 
 class vqVariationalAutoencoder(baseTorchModel):
@@ -274,8 +278,8 @@ class vqVariationalAutoencoder(baseTorchModel):
         z_q = self.vq(z_e)
 
         # Calculate vector quantization losses
-        codeLoss = torch.mean(torch.mean(torch.flatten(z_q - z_e.detach(), 1) ** 2, dim=-1))  # codebook loss
-        commLoss = torch.mean(torch.mean(torch.flatten(z_q.detach() - z_e, 1) ** 2, dim=-1))  # commitment loss
+        codeLoss = torch.mean(torch.mean(torch.pow(torch.flatten(z_q - z_e.detach(), 1), 2), dim=-1))  # codebook loss
+        commLoss = torch.mean(torch.mean(torch.pow(torch.flatten(z_q.detach() - z_e, 1), 2), dim=-1))  # commitment loss
 
         # Straight-through estimator
         z_q = z_e + (z_q - z_e).detach()
@@ -312,11 +316,11 @@ class autoencodingVariationalAutoencoder(baseTorchModel):
 
         assert (rho <= 1.0)
         self.rho = rho
-        self.rhosqr = rho * rho
+        self.rhoSqr = rho * rho
 
     def encode(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        zparams = self.encoder(x)
-        mean, logVar = torch.split(zparams, split_size_or_sections=zparams.shape[1] // 2, dim=1)
+        zParams = self.encoder(x)
+        mean, logVar = torch.split(zParams, split_size_or_sections=zParams.shape[1] // 2, dim=1)
         return mean, logVar
 
     def decode(self, z: torch.Tensor) -> torch.Tensor:
@@ -334,16 +338,16 @@ class autoencodingVariationalAutoencoder(baseTorchModel):
         # auxiliary variables
         recon, zMean, zLogVar = self.forward(X)
         auxX = recon.detach()
-        auxzMean, auxzlogVar = self.encode(auxX)
+        auxZMean, auxZlogVar = self.encode(auxX)
 
         reconLoss = self.decoder.reconstructionLoss(X, recon)  # reconstruction loss
         klLoss = self.encoder.klLoss(zMean, zLogVar)  # kl loss
 
         # conditional loss which makes a VAE into an AVAE!
-        condLoss = torch.square(auxzMean - self.rho * zMean) / (1 - self.rhosqr)
-        condLoss += (torch.exp(auxzlogVar) + self.rhosqr * torch.exp(zLogVar)) / (1 - self.rhosqr)
-        condLoss += math.log(1 - self.rhosqr)  # constant - should not impact optimization
-        condLoss = torch.mean(torch.mean(condLoss - auxzlogVar - 1., dim=1)) / 2.0
+        condLoss = torch.square(auxZMean - self.rho * zMean) / (1 - self.rhoSqr)
+        condLoss += (torch.exp(auxZlogVar) + self.rhoSqr * torch.exp(zLogVar)) / (1 - self.rhoSqr)
+        condLoss += math.log(1 - self.rhoSqr)  # constant - should not impact optimization
+        condLoss = torch.mean(torch.mean(condLoss - auxZlogVar - 1., dim=1)) / 2.0
 
         totalLoss = reconLoss + klLoss + condLoss  # total loss
 

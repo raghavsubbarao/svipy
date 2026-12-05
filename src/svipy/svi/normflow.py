@@ -592,12 +592,12 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
         self.layers.append(torch.nn.Linear(hiddenDims[-1], hiddenDims[0], bias=True))
 
         self.timeDim = timeDim
-        self.filmDims = hiddenDims[1:]
+        self.__filmDims = hiddenDims[1:]
 
     def filmDims(self) -> List[int]:
         assert self.timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
                                    f"(FiLM never concatenates); this one was built with t_dim={self.timeDim}")
-        return self.filmDims
+        return self.__filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z

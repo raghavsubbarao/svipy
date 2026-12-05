@@ -513,7 +513,7 @@ class filmTimeEmbedding(timeEmbedding):
                                             for d_in, d_out in zip(dims[:-1], dims[1:])])
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
 
-        self.dim = 0  # signals to cnfDynamicsFilm: don't add to input dim
+        # self.dim = 0  # signals to cnfDynamicsFilm: don't add to input dim
 
     def forward(self, t: torch.Tensor) -> List[Tuple[torch.Tensor, torch.Tensor]]:
         t = t.reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
@@ -552,7 +552,7 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
 class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
     """
     Consumes a state tensor z (B x ...) together with an already-computed,
-    batch-aligned time embedding t_embed and produces an output of the same
+    batch-aligned time embedding tEmbed and produces an output of the same
     shape as z. Owns all architecture-specific knowledge — MLP vs conv,
     how many layers/blocks — while the *embedding* now owns how t_embed
     combines with each layer (concatenation, FiLM, ...), since that combine
@@ -567,7 +567,7 @@ class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
         pass
 
     @abc.abstractmethod
-    def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         pass
 
 
@@ -579,30 +579,30 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     filmDims() reports the per-layer widths a filmTimeEmbedding needs to
     produce to modulate every layer of this network.
     """
-    def __init__(self, dims: List[int], t_dim: int = 1,
+    def __init__(self, hiddenDims: List[int], timeDim: int = 1,
                  activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkMLP, self).__init__()
 
         self.activation = activation if activation is not None else torch.nn.ELU()
 
         self.layers = torch.nn.ModuleList()
-        self.layers.append(torch.nn.Linear(dims[0] + t_dim, dims[1], bias=True))
-        for inDims, outDims in zip(dims[1:-1], dims[2:]):
+        self.layers.append(torch.nn.Linear(hiddenDims[0] + timeDim, hiddenDims[1], bias=True))
+        for inDims, outDims in zip(hiddenDims[1:-1], hiddenDims[2:]):
             self.layers.append(torch.nn.Linear(inDims, outDims, bias=True))
-        self.layers.append(torch.nn.Linear(dims[-1], dims[0], bias=True))
+        self.layers.append(torch.nn.Linear(hiddenDims[-1], hiddenDims[0], bias=True))
 
-        self.__t_dim = t_dim
-        self.__filmDims = dims[1:]
+        self.timeDim = timeDim
+        self.filmDims = hiddenDims[1:]
 
     def filmDims(self) -> List[int]:
-        assert self.__t_dim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self.__t_dim}")
-        return self.__filmDims
+        assert self.timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
+                                   f"(FiLM never concatenates); this one was built with t_dim={self.timeDim}")
+        return self.filmDims
 
-    def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z
         for i, layer in enumerate(self.layers[:-1]):
-            h = self.activation(embedding.combine(i, h, layer, t_embed))
+            h = self.activation(embedding.combine(i, h, layer, tEmbed))
         return self.layers[-1](h)
 
 
@@ -639,10 +639,10 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
                                    f"(FiLM never concatenates); this one was built with t_dim={self.__t_dim}")
         return self.__filmDims
 
-    def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z
         for i, layer in enumerate(self.layers[:-1]):
-            h = self.activation(embedding.combine(i, h, layer, t_embed))
+            h = self.activation(embedding.combine(i, h, layer, tEmbed))
         return self.layers[-1](h)
 
 
@@ -725,21 +725,21 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
     def filmDims(self) -> List[int]:
         return self.__filmDims
 
-    def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
 
         x = z
         i = 0
         for j, (down, downsample) in enumerate(zip(self.downs, self.downsamples)):
-            x = self.activation(embedding.combine(i, x, down, t_embed))
+            x = self.activation(embedding.combine(i, x, down, tEmbed))
             i = i + 1
             if self.residuals:
-                x = x + self.activation(embedding.combine(i, x, self.residuals[j], t_embed))
+                x = x + self.activation(embedding.combine(i, x, self.residuals[j], tEmbed))
                 i = i + 1
             skips.append(x)
             x = downsample(x)
 
-        x = self.activation(embedding.combine(i, x, self.bottleneck, t_embed))
+        x = self.activation(embedding.combine(i, x, self.bottleneck, tEmbed))
         if self.sha:
             dims = x.shape
             tokens = x.flatten(2).transpose(1, 2)
@@ -750,7 +750,7 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         for j, (upsample, up) in enumerate(zip(self.upsamples, self.ups)):
             x = upsample(x)
             x = torch.cat([x, skips.pop()], dim=1)
-            x = embedding.combine(i, x, up, t_embed)
+            x = embedding.combine(i, x, up, tEmbed)
             if j < len(self.ups) - 1:  # no activation on the final output layer, matching
                 x = self.activation(x)  # scalarConditionedNetworkCNN's own convention
             i = i + 1
@@ -884,13 +884,13 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     def filmDims(self) -> List[int]:
         return self.__filmDims
 
-    def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
 
         x = self.embed(z)
         i = 0
         for j, (down, downsample) in enumerate(zip(self.downs, self.downsamples)):
-            x = down(x, t_embed, embedding, i)
+            x = down(x, tEmbed, embedding, i)
             skips.append(x)
             i = i + 1
 
@@ -898,19 +898,19 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
             skips.append(x)
 
         # res block
-        x = self.bottleneck[0](x, t_embed, embedding, i)
+        x = self.bottleneck[0](x, tEmbed, embedding, i)
         i = i + 1
 
         # attention block
         x = self.bottleneck[1](x)
 
         # res block
-        x = self.bottleneck[2](x, t_embed, embedding, i)
+        x = self.bottleneck[2](x, tEmbed, embedding, i)
         i = i + 1
 
         for j, (upsample, up) in enumerate(zip(self.upsamples, self.ups)):
             x = upsample(torch.cat([x, skips.pop()], dim=1))
-            x = up(torch.cat([x, skips.pop()], dim=1), t_embed, embedding, i)
+            x = up(torch.cat([x, skips.pop()], dim=1), tEmbed, embedding, i)
             i = i + 1
             if j < len(self.ups) - 1:  # no activation on the final output layer, matching
                 x = self.activation(x)  # scalarConditionedNetworkCNN's own convention

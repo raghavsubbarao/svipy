@@ -597,7 +597,7 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self.timeDim}")
+                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
@@ -637,7 +637,7 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self.timeDim}")
+                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
@@ -954,16 +954,16 @@ class timeConditionedField(torch.nn.Module):
         self.probeSampler = probeSampler if probeSampler is not None else gaussianProbe
 
     def forward(self, z: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        t_embed = self.timeEmbedding(t)
-        if isinstance(t_embed, torch.Tensor) and t_embed.shape[0] == 1:
+        tEmbed = self.timeEmbedding(t)
+        if isinstance(tEmbed, torch.Tensor) and tEmbed.shape[0] == 1:
             # For CFM and diffusion, t will now be of dimension B x ...
             # However, for CNFs, t is constant across the batch and will have
             # shape 1 x 1. This needs to be broadcast across the batch so expand
             # if necessary! (FiLM embeddings are unbatched per-layer vectors
             # that already broadcast correctly against z without this step.)
-            t_embed = t_embed.expand(z.shape[0], -1)
+            tEmbed = tEmbed.expand(z.shape[0], -1)
 
-        return self.network(z, t_embed, self.timeEmbedding)
+        return self.network(z, tEmbed, self.timeEmbedding)
 
     def hutchinsonTrace(self, z: torch.Tensor, t: torch.Tensor, f: torch.Tensor = None):
         eps = self.probeSampler(z)

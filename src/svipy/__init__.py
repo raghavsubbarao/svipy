@@ -28,6 +28,14 @@ from svipy.svi.vae import (
     autoencodingVariationalAutoencoder,
 )
 
+from svipy.embed import (
+    timeEmbedding,
+    identityTimeEmbedding,
+    fourierTimeEmbedding,
+    filmTimeEmbedding,
+    adaGnTimeEmbedding,
+)
+
 from svipy.svi.normflow import (
     normFlowModule,
     normFlowSequential,
@@ -37,10 +45,6 @@ from svipy.svi.normflow import (
     madeLayer,
     maskedAutoRegressiveFlow,
     inverseAutoRegressiveFlow,
-    timeEmbedding,
-    identityTimeEmbedding,
-    fourierTimeEmbedding,
-    filmTimeEmbedding,
     scalarConditionedNetwork,
     scalarConditionedNetworkMLP,
     scalarConditionedNetworkCNN,

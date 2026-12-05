@@ -579,25 +579,25 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     filmDims() reports the per-layer widths a filmTimeEmbedding needs to
     produce to modulate every layer of this network.
     """
-    def __init__(self, dims: List[int], t_dim: int = 1,
+    def __init__(self, hiddenDims: List[int], timeDim: int = 1,
                  activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkMLP, self).__init__()
 
         self.activation = activation if activation is not None else torch.nn.ELU()
 
         self.layers = torch.nn.ModuleList()
-        self.layers.append(torch.nn.Linear(dims[0] + t_dim, dims[1], bias=True))
-        for inDims, outDims in zip(dims[1:-1], dims[2:]):
+        self.layers.append(torch.nn.Linear(hiddenDims[0] + timeDim, hiddenDims[1], bias=True))
+        for inDims, outDims in zip(hiddenDims[1:-1], hiddenDims[2:]):
             self.layers.append(torch.nn.Linear(inDims, outDims, bias=True))
-        self.layers.append(torch.nn.Linear(dims[-1], dims[0], bias=True))
+        self.layers.append(torch.nn.Linear(hiddenDims[-1], hiddenDims[0], bias=True))
 
-        self.__t_dim = t_dim
-        self.__filmDims = dims[1:]
+        self.timeDim = timeDim
+        self.filmDims = hiddenDims[1:]
 
     def filmDims(self) -> List[int]:
-        assert self.__t_dim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self.__t_dim}")
-        return self.__filmDims
+        assert self.timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
+                                   f"(FiLM never concatenates); this one was built with t_dim={self.timeDim}")
+        return self.filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z

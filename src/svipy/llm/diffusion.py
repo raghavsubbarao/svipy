@@ -57,8 +57,8 @@ class maskedDiscretePath(torch.nn.Module):
 
     @staticmethod
     def _expand(t, x):
-        assert t.nFreqs() == 1 and t.shape[0] == x.shape[0]
-        return t.view(t.shape[0], *([1] * (x.nFreqs() - 1)))
+        assert t.dim() == 1 and t.shape[0] == x.shape[0]
+        return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
 
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):

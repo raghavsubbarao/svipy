@@ -69,12 +69,14 @@ class normFlowPrior(abc.ABC):
         logBase = self.baseLikelihood(u)
         return logBase + logDet
 
+
 class normFlowPriorUniform(normFlowPrior):
     def __init__(self, flow: normFlowModule):
         super(normFlowPriorUniform, self).__init__(flow)
 
     def baseLikelihood(self, z: torch.Tensor):
         return 0
+
 
 class normFlowPriorNormal(normFlowPrior):
     def __init__(self, flow: normFlowModule):

@@ -859,13 +859,21 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     size).
     """
     def __init__(self, inDims: int, channels: List[int], kernelSize: int = 3,
-                 timeDim: int = 1, activation: Optional[torch.nn.Module] = None):
+                 timeDim: int = 0, activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkUNetResidual, self).__init__()
+        # unlike scalarConditionedNetworkMLP/CNN/UNet, this class has no
+        # concatenating code path at all - forward() calls self.embed(z) on
+        # the raw input, never on a (z, tEmbed) concatenation - so timeDim
+        # must be 0 (every real usage already passes this explicitly); a
+        # nonzero value used to silently break self.embed's input channel
+        # count, crashing on the very first forward() call instead of here.
+        assert timeDim == 0, (f"scalarConditionedNetworkUNetResidual has no concatenating code path "
+                              f"(it's FiLM/AdaGN-only, see class docstring); timeDim must be 0, got {timeDim}")
         self.activation = activation if activation is not None else torch.nn.SiLU()
         dims = list(channels)
         nStages = len(channels) - 1
 
-        self.embed = torch.nn.Conv2d(inDims + timeDim, channels[0], 3, padding=1)
+        self.embed = torch.nn.Conv2d(inDims, channels[0], 3, padding=1)
         self.norm = torch.nn.GroupNorm(min(8, channels[0]), channels[0])
         self.unembed = torch.nn.Conv2d(channels[0], inDims, kernelSize, padding='same')
         torch.nn.init.zeros_(self.unembed.weight)

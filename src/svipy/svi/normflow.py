@@ -534,6 +534,7 @@ class filmTimeEmbedding(timeEmbedding):
         beta = self._expandToMatch(beta, out)
         return gamma * out + beta
 
+
 class adaGnTimeEmbedding(filmTimeEmbedding):
     def __init__(self, nFreqs: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
@@ -591,13 +592,13 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
             self.layers.append(torch.nn.Linear(inDims, outDims, bias=True))
         self.layers.append(torch.nn.Linear(hiddenDims[-1], hiddenDims[0], bias=True))
 
-        self.timeDim = timeDim
-        self.__filmDims = hiddenDims[1:]
+        self._timeDim = timeDim
+        self._filmDims = hiddenDims[1:]
 
     def filmDims(self) -> List[int]:
-        assert self.timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self.timeDim}")
-        return self.__filmDims
+        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
+                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
+        return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z
@@ -615,13 +616,13 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
     the same convention as scalarConditionedNetworkMLP.
     """
 
-    def __init__(self, inDims: int, configs: List[Tuple[int, int]], t_dim: int = 1,
+    def __init__(self, inDims: int, configs: List[Tuple[int, int]], timeDim: int = 1,
                  activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkCNN, self).__init__()
 
         self.activation = activation if activation is not None else torch.nn.ELU()
 
-        inChannels = inDims + t_dim
+        inChannels = inDims + timeDim
         self.layers = torch.nn.ModuleList()
         for outChannels, kernelSize in configs:
             self.layers.append(torch.nn.Conv2d(inChannels, outChannels, kernelSize,
@@ -631,13 +632,13 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
         # ensure output of same shape as input
         self.layers.append(torch.nn.Conv2d(inChannels, inDims, kernel_size=1, bias=True))
 
-        self.__t_dim = t_dim
-        self.__filmDims = [outChannels for outChannels, _ in configs]
+        self._timeDim = timeDim
+        self._filmDims = [outChannels for outChannels, _ in configs]
 
     def filmDims(self) -> List[int]:
-        assert self.__t_dim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self.__t_dim}")
-        return self.__filmDims
+        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
+                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
+        return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z
@@ -664,12 +665,12 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
     stage halves it; the up path needs to land back on an integer size).
     """
     def __init__(self, inDims: int, channels: List[int], kernelSize: int = 3,
-                 t_dim: int = 1, activation: Optional[torch.nn.Module] = None,
+                 timeDim: int = 1, activation: Optional[torch.nn.Module] = None,
                  addResidual: bool = False, addAttention: bool = False):
         super(scalarConditionedNetworkUNet, self).__init__()
         self.activation = activation if activation is not None else torch.nn.ELU()
 
-        dims = [inDims + t_dim] + list(channels)
+        dims = [inDims + timeDim] + list(channels)
         nStages = len(channels)
 
         self.downs = torch.nn.ModuleList([torch.nn.Conv2d(dims[i], dims[i + 1], kernelSize, padding='same')
@@ -720,10 +721,10 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
                 downWidths.append(dims[i + 1])
         bottleneckWidth = [dims[-1]]
         upWidths = [dims[nStages - 1 - j] for j in range(nStages)]
-        self.__filmDims = downWidths + bottleneckWidth + upWidths
+        self._filmDims = downWidths + bottleneckWidth + upWidths
 
     def filmDims(self) -> List[int]:
-        return self.__filmDims
+        return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
@@ -788,6 +789,7 @@ class UNetResidualBlock(torch.nn.Module):
         h = embedding.combine(i, h, self.norm2, t_embed)
         return self.skip(x) + self.conv2(self.activation(h))
 
+
 class convolutionalAttention(torch.nn.Module):
     def __init__(self, c_in: int, c_out: int, nHeads: int):
         super(convolutionalAttention, self).__init__()
@@ -802,6 +804,7 @@ class convolutionalAttention(torch.nn.Module):
         dims = x.shape
         tokens = self.norm(x).flatten(2).transpose(1, 2)
         return x + self.mha(tokens).transpose(1, 2).reshape(dims)
+
 
 class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     """
@@ -879,10 +882,10 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
         downWidths = [dims[j + 1] for j in range(nStages)]
         bottleneckWidth = [dims[-1], dims[-1]]
         upWidths = [dims[nStages - 1 - j] for j in range(nStages)]
-        self.__filmDims = downWidths + bottleneckWidth + upWidths
+        self._filmDims = downWidths + bottleneckWidth + upWidths
 
     def filmDims(self) -> List[int]:
-        return self.__filmDims
+        return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
@@ -921,6 +924,7 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
 # probes for hutchinson estimator
 def gaussianProbe(z: torch.Tensor) -> torch.Tensor:
     return torch.randn_like(z)
+
 
 def rademacherProbe(z: torch.Tensor) -> torch.Tensor:
     return torch.randint(0, 2, z.shape, device=z.device, dtype=z.dtype) * 2 - 1

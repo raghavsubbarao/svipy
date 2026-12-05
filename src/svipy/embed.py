@@ -7,9 +7,9 @@ import torch
 #        Time Embeddings        #
 #################################
 # Shared home for every embedding that turns a scalar (time, position, ...)
-# into the parameters/tensors a conditioned network consumes - currently
-# time embeddings for diffusion/flow matching/CNFs, eventually also
-# positional embeddings (RoPE, etc.) for vision transformers and LLMs.
+# into the parameters/tensors a conditioned network consumes - such as
+# time embeddings for diffusion/flow matching/CNFs, or positional embeddings
+# (RoPE, etc.) for vision transformers and LLMs.
 class timeEmbedding(torch.nn.Module, abc.ABC):
     """
     Abstract base class for time embeddings. This class contains the

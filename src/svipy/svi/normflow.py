@@ -438,11 +438,6 @@ class inverseAutoRegressiveFlow(normFlowModule):
 #################################
 #              CNF              #
 #################################
-# time embedding classes (timeEmbedding, identityTimeEmbedding,
-# fourierTimeEmbedding, filmTimeEmbedding, adaGnTimeEmbedding) now live in
-# svipy.embed, alongside positional/other embeddings for future vision
-# transformer/LLM work - imported above.
-
 class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
     """
     Consumes a state tensor z (B x ...) together with an already-computed,

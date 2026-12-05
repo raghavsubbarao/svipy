@@ -440,13 +440,13 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
     is encoded in the combine function.
     """
     @abc.abstractmethod
-    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
         """
+        :param input: the input tensor
+        :param tEmbed: the time embedding tensor
+        :param layer: the layer to apply
         :param i: index of the time embeddings to apply.
                   generally corresponds to the layer
-        :param input: the input tensor
-        :param layer: the layer to apply
-        :param tEmbed: the time embedding tensor
         :return:
         """
         pass
@@ -470,7 +470,7 @@ class identityTimeEmbedding(timeEmbedding):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
 
-    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
         if i == 0:
             # only the first layer takes the time as an input
             tEmbed = self._expandToMatch(tEmbed, input)
@@ -496,7 +496,7 @@ class fourierTimeEmbedding(timeEmbedding):
         angles = t * self.frequencies  # (B, dim//2,)
         return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (B, dim)
 
-    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int) -> torch.Tensor:
         if i == 0:
             # only the first layer takes the time as an input
             tEmbed = self._expandToMatch(tEmbed, input)
@@ -553,7 +553,7 @@ class filmTimeEmbedding(timeEmbedding):
         betas = [c[..., d:] for c, d in zip(chunks, self.dims)]
         return list(zip(gammas, betas))  # one (gamma_i, beta_i) pair per layer, indexable by i
 
-    def combine(self, i, input, layer, tEmbed):
+    def combine(self, input, tEmbed, layer, i):
         gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out)
@@ -568,7 +568,7 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
         super(adaGnTimeEmbedding, self).__init__(nFreqs, dims,
                                                  hiddenDims, activation)
 
-    def combine(self, i, input, layer, tEmbed):
+    def combine(self, input, tEmbed, layer, i):
         gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out)
@@ -630,7 +630,7 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z
         for i, layer in enumerate(self.layers[:-1]):
-            h = self.activation(embedding.combine(i, h, layer, tEmbed))
+            h = self.activation(embedding.combine(h, tEmbed, layer, i))
         return self.layers[-1](h)
 
 
@@ -670,7 +670,7 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         h = z
         for i, layer in enumerate(self.layers[:-1]):
-            h = self.activation(embedding.combine(i, h, layer, tEmbed))
+            h = self.activation(embedding.combine(h, tEmbed, layer, i))
         return self.layers[-1](h)
 
 
@@ -764,15 +764,15 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         x = z
         i = 0
         for j, (down, downsample) in enumerate(zip(self.downs, self.downsamples)):
-            x = self.activation(embedding.combine(i, x, down, tEmbed))
+            x = self.activation(embedding.combine(x, tEmbed, down, i))
             i = i + 1
             if self.residuals:
-                x = x + self.activation(embedding.combine(i, x, self.residuals[j], tEmbed))
+                x = x + self.activation(embedding.combine(x, tEmbed, self.residuals[j], i))
                 i = i + 1
             skips.append(x)
             x = downsample(x)
 
-        x = self.activation(embedding.combine(i, x, self.bottleneck, tEmbed))
+        x = self.activation(embedding.combine(x, tEmbed, self.bottleneck, i))
         if self.sha:
             dims = x.shape
             tokens = x.flatten(2).transpose(1, 2)
@@ -783,7 +783,7 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         for j, (upsample, up) in enumerate(zip(self.upsamples, self.ups)):
             x = upsample(x)
             x = torch.cat([x, skips.pop()], dim=1)
-            x = embedding.combine(i, x, up, tEmbed)
+            x = embedding.combine(x, tEmbed, up, i)
             if j < len(self.ups) - 1:  # no activation on the final output layer, matching
                 x = self.activation(x)  # scalarConditionedNetworkCNN's own convention
             i = i + 1
@@ -817,7 +817,7 @@ class UNetResidualBlock(torch.nn.Module):
         # to live in its own variable rather than reusing/overwriting x. self.skip
         # is always a module (Conv2d or Identity - never None), so no if/else needed.
         h = self.conv1(self.activation(self.norm1(x)))
-        h = embedding.combine(i, h, self.norm2, tEmbed)
+        h = embedding.combine(h, tEmbed, self.norm2, i)
         return self.skip(x) + self.conv2(self.activation(h))
 
 

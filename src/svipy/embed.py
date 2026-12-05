@@ -154,3 +154,69 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
         gamma = self._expandToMatch(gamma, out)
         beta = self._expandToMatch(beta, out)
         return (1 + gamma) * out + beta
+
+
+#################################
+#   Networks and Time Fields    #
+#################################
+# The base classes defining how a network and a time embedding combine -
+# specific architectures (MLP/CNN/UNet/...) live alongside whatever module
+# uses them, but the contract itself belongs here with the embeddings.
+class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
+    """
+    Consumes a state tensor z (B x ...) together with an already-computed,
+    batch-aligned time embedding tEmbed and produces an output of the same
+    shape as z. Owns all architecture-specific knowledge — MLP vs conv,
+    how many layers/blocks — while the *embedding* owns how tEmbed combines
+    with each layer (concatenation, FiLM, ...), since that logic  depends on
+    the embedding, not the network.
+    """
+    @abc.abstractmethod
+    def filmDims(self) -> List[int]:
+        """
+        Output width of every FiLM-able layer, in order - what a paired
+        filmTimeEmbedding needs to produce one (gamma, beta) pair per entry.
+        """
+        pass
+
+    @abc.abstractmethod
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+        pass
+
+
+class timeConditionedField(torch.nn.Module):
+    """
+    Pairs a time embedding with a scalarConditionedNetwork that consumes z and
+    the embedded time together. Owns exactly the time-handling logic that's
+    independent of the network's architecture — looking up (or passing
+    through) the time embedding, and broadcasting a single shared t (as used
+    by a continuousNormFlow's ODE solver, where every row of the batch is at
+    the same integration time) across the batch as required. Everything about
+    how z and the embedded time actually combine — concatenation, FiLM,
+    convolutional broadcasting, etc. — is the injected network's
+    responsibility, letting the same field machinery work with any network
+    architecture.
+
+    Used directly as the network that generates the regression target for
+    flow matching and score matching. continuousNormFlow needs stochastic
+    trace estimation on top of this (Hutchinson's estimator) to compute a
+    log-det-Jacobian during ODE integration - see cnfDynamics in
+    svi/normflow.py, a thin subclass adding exactly that, since it's
+    CNF-specific machinery rather than a time-embedding concern.
+    """
+    def __init__(self, network: scalarConditionedNetwork, embedding=None):
+        super(timeConditionedField, self).__init__()
+        self.network = network
+        self.timeEmbedding = embedding if embedding else identityTimeEmbedding()
+
+    def forward(self, z: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        tEmbed = self.timeEmbedding(t)
+        if isinstance(tEmbed, torch.Tensor) and tEmbed.shape[0] == 1:
+            # For CFM and diffusion, t will now be of dimension B x ...
+            # For CNFs, t is constant across the batch and is of shape 1x1.
+            # This needs to be broadcast across the batch so expand if
+            # necessary! (FiLM embeddings are unbatched per-layer vectors
+            # that already broadcast correctly against z without this.)
+            tEmbed = tEmbed.expand(z.shape[0], -1)
+
+        return self.network(z, tEmbed, self.timeEmbedding)

@@ -34,6 +34,8 @@ from svipy.embed import (
     fourierTimeEmbedding,
     filmTimeEmbedding,
     adaGnTimeEmbedding,
+    scalarConditionedNetwork,
+    timeConditionedField,
 )
 
 from svipy.svi.normflow import (
@@ -45,10 +47,9 @@ from svipy.svi.normflow import (
     madeLayer,
     maskedAutoRegressiveFlow,
     inverseAutoRegressiveFlow,
-    scalarConditionedNetwork,
     scalarConditionedNetworkMLP,
     scalarConditionedNetworkCNN,
-    timeConditionedField,
+    cnfDynamics,
     continuousNormFlow,
 )
 

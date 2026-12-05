@@ -320,9 +320,11 @@ class conditionalScoreMatcher(baseTorchModel):
         Vt = self.scoreField(Xt, t)
 
         if self.reweight:
+            assert isinstance(self.pathGenerator.schedule, varPreservingNoiseSchedule), \
+                "SNR reweighting does not work for non-VAR preserving schedules"
             alpha = self.pathGenerator.schedule.alpha(t)
             sigma = self.pathGenerator.schedule.sigma(t)
-            snr = (alpha ** 2) / (sigma ** 2).clamp(min=1e-8)
+            snr = torch.pow(alpha, 2) / torch.pow(sigma, 2).clamp(min=1e-8)
             gamma = 5.0  # Hang et al.'s recommended default
             weight = torch.clamp(snr, max=gamma) / snr.clamp(min=1e-8)
         else:

@@ -745,8 +745,9 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         downWidths = []
         for i in range(nStages):
             downWidths.append(dims[i + 1])
-            if addResidual:
-                downWidths.append(dims[i + 1])
+            if not addResidual:
+                continue
+            downWidths.append(dims[i + 1])
         bottleneckWidth = [dims[-1]]
         upWidths = [dims[nStages - 1 - j] for j in range(nStages)]
         self._filmDims = downWidths + bottleneckWidth + upWidths
@@ -859,13 +860,13 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     size).
     """
     def __init__(self, inDims: int, channels: List[int], kernelSize: int = 3,
-                 timeDim: int = 1, activation: Optional[torch.nn.Module] = None):
+                 activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkUNetResidual, self).__init__()
         self.activation = activation if activation is not None else torch.nn.SiLU()
         dims = list(channels)
         nStages = len(channels) - 1
 
-        self.embed = torch.nn.Conv2d(inDims + timeDim, channels[0], 3, padding=1)
+        self.embed = torch.nn.Conv2d(inDims, channels[0], 3, padding=1)
         self.norm = torch.nn.GroupNorm(min(8, channels[0]), channels[0])
         self.unembed = torch.nn.Conv2d(channels[0], inDims, kernelSize, padding='same')
         torch.nn.init.zeros_(self.unembed.weight)

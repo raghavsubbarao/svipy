@@ -745,8 +745,9 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         downWidths = []
         for i in range(nStages):
             downWidths.append(dims[i + 1])
-            if addResidual:
-                downWidths.append(dims[i + 1])
+            if not addResidual:
+                continue
+            downWidths.append(dims[i + 1])
         bottleneckWidth = [dims[-1]]
         upWidths = [dims[nStages - 1 - j] for j in range(nStages)]
         self._filmDims = downWidths + bottleneckWidth + upWidths
@@ -859,16 +860,8 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     size).
     """
     def __init__(self, inDims: int, channels: List[int], kernelSize: int = 3,
-                 timeDim: int = 0, activation: Optional[torch.nn.Module] = None):
+                 activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkUNetResidual, self).__init__()
-        # unlike scalarConditionedNetworkMLP/CNN/UNet, this class has no
-        # concatenating code path at all - forward() calls self.embed(z) on
-        # the raw input, never on a (z, tEmbed) concatenation - so timeDim
-        # must be 0 (every real usage already passes this explicitly); a
-        # nonzero value used to silently break self.embed's input channel
-        # count, crashing on the very first forward() call instead of here.
-        assert timeDim == 0, (f"scalarConditionedNetworkUNetResidual has no concatenating code path "
-                              f"(it's FiLM/AdaGN-only, see class docstring); timeDim must be 0, got {timeDim}")
         self.activation = activation if activation is not None else torch.nn.SiLU()
         dims = list(channels)
         nStages = len(channels) - 1

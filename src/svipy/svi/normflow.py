@@ -431,8 +431,24 @@ class inverseAutoRegressiveFlow(normFlowModule):
 #################################
 # time embedding layers
 class timeEmbedding(torch.nn.Module, abc.ABC):
+    """
+    Abstract base class for time embeddings. This class contains the
+    logic for converting a scalar time input into the appropriate
+    parameters/tensors to pass into a scalar conditioned network
+
+    The logic of how these parameters are passed on to the network
+    is encoded in the combine function.
+    """
     @abc.abstractmethod
     def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
+        """
+        :param i: index of the time embeddings to apply.
+                  generally corresponds to the layer
+        :param input: the input tensor
+        :param layer: the layer to apply
+        :param tEmbed: the time embedding tensor
+        :return:
+        """
         pass
 
     @staticmethod
@@ -456,8 +472,12 @@ class identityTimeEmbedding(timeEmbedding):
 
     def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
         if i == 0:
-            dim = 1  # feature axis for flat input (dim=2), channel axis for spatial input (dim > 2)
+            # only the first layer takes the time as an input
             tEmbed = self._expandToMatch(tEmbed, input)
+
+            # feature axis for flat inputs (dim=2),
+            # channel axis for spatial input (dim > 2)
+            dim = 1
             return layer(torch.cat([input, tEmbed], dim=dim))
         else:
             return layer(input)
@@ -478,22 +498,30 @@ class fourierTimeEmbedding(timeEmbedding):
 
     def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed) -> torch.Tensor:
         if i == 0:
-            dim = 1  # feature axis for flat input (dim=2), channel axis for spatial input (dim > 2)
+            # only the first layer takes the time as an input
             tEmbed = self._expandToMatch(tEmbed, input)
+
+            # feature axis for flat inputs (dim=2),
+            # channel axis for spatial input (dim > 2)
+            dim = 1
             return layer(torch.cat([input, tEmbed], dim=dim))
         else:
             return layer(input)
 
 
 class filmTimeEmbedding(timeEmbedding):
+    """
+    Film applies a scaling and translation to each layer of
+    the network. Therefore, each t is converted into two lists
+    of parameters with dimensions corresponding to the hidden
+    dimensions of each layer.
+    """
     def __init__(self, nFreqs: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
         # dims: the output width of every FiLM-able layer, in order -
         #       i.e. exactly network.filmDims() for whichever network
-        #       this pairs with (scalarConditionedNetworkMLP/CNN).
-        #       One (gamma, beta) pair gets produced per entry, sized
-        #       to that entry's width.
+        #       this pairs. One (gamma, beta) pair gets produced per entry
         super().__init__()
         assert nFreqs % 2 == 0
         self.nFreqs = nFreqs
@@ -512,8 +540,6 @@ class filmTimeEmbedding(timeEmbedding):
             self.net = torch.nn.ModuleList([torch.nn.Linear(d_in, d_out)
                                             for d_in, d_out in zip(dims[:-1], dims[1:])])
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
-
-        # self.dim = 0  # signals to cnfDynamicsFilm: don't add to input dim
 
     def forward(self, t: torch.Tensor) -> List[Tuple[torch.Tensor, torch.Tensor]]:
         t = t.reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
@@ -555,9 +581,9 @@ class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
     Consumes a state tensor z (B x ...) together with an already-computed,
     batch-aligned time embedding tEmbed and produces an output of the same
     shape as z. Owns all architecture-specific knowledge — MLP vs conv,
-    how many layers/blocks — while the *embedding* now owns how t_embed
-    combines with each layer (concatenation, FiLM, ...), since that combine
-    logic depends on the embedding, not the backbone.
+    how many layers/blocks — while the *embedding* owns how tEmbed combines
+    with each layer (concatenation, FiLM, ...), since that logic  depends on
+    the embedding, not the network.
     """
     @abc.abstractmethod
     def filmDims(self) -> List[int]:
@@ -574,9 +600,9 @@ class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
 
 class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     """
-    A plain MLP. t_dim is the extra input width the first layer needs for a
-    concatenating embedding (identity/Fourier); pass t_dim=0 if this will
-    only ever be paired with a FiLM embedding, which never concatenates.
+    A plain MLP. timeDim is the extra input width the first layer needs for
+    concatenating an embedding (identity/Fourier); pass timeDim=0 if this
+    will only ever be paired with a FiLM embedding, which never concatenates.
     filmDims() reports the per-layer widths a filmTimeEmbedding needs to
     produce to modulate every layer of this network.
     """
@@ -596,6 +622,7 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
         self._filmDims = hiddenDims[1:]
 
     def filmDims(self) -> List[int]:
+        # introspection to pass to Film if needed
         assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
                                    f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
@@ -609,10 +636,10 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
 
 class scalarConditionedNetworkCNN(scalarConditionedNetwork):
     """
-    Runs z through a stack of stride-1, same-padding convolutions. Every conv
-    preserves spatial shape, and the final 1x1 conv always maps back to
-    inDims channels, so the output shape matches the input shape by
-    construction rather than needing a runtime check. t_dim/filmDims() follow
+    Runs z through a stack of stride-1, same-padding convolutions. Every
+    conv preserves spatial shape, and the final 1x1 conv always maps back
+    to inDims channels, so the output shape matches the input shape by
+    construction rather than needing a runtime check. tDim/filmDims() follow
     the same convention as scalarConditionedNetworkMLP.
     """
 
@@ -636,7 +663,7 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
         self._filmDims = [outChannels for outChannels, _ in configs]
 
     def filmDims(self) -> List[int]:
-        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
+        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with timeDim=0 "
                                    f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
@@ -669,6 +696,7 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
                  addResidual: bool = False, addAttention: bool = False):
         super(scalarConditionedNetworkUNet, self).__init__()
         self.activation = activation if activation is not None else torch.nn.ELU()
+        self._timeDim = timeDim
 
         dims = [inDims + timeDim] + list(channels)
         nStages = len(channels)
@@ -687,17 +715,16 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         self.bottleneck = torch.nn.Conv2d(dims[-1], dims[-1], kernelSize, padding='same')
 
         if addAttention:
-            # dims has nStages+1 entries (0..nStages) - the bottleneck width is
-            # dims[nStages] == dims[-1], same value self.bottleneck itself uses.
+            # dims has nStages+1 entries (0...nStages) - the bottleneck width is
+            # dims[nStages] == dims[-1], the same value self.bottleneck itself uses.
             self.sha = multiHeadAttentionTorchSDP(dims[nStages], dims[nStages], 4,
                                                   bias=True, isCausal=False)
+
             # pre-norm before the attention residual, standard transformer-block
             # practice - without it the un-normalized bottleneck activations
-            # (already FiLM-scaled, arbitrary magnitude) feed straight into the
-            # softmax, which can make attention poorly calibrated and adds
-            # another unnormalized residual stack on top of the conv path -
-            # exactly the kind of thing that destabilized training before
-            # gradient clipping was added.
+            # (already FiLM-scaled, arbitrary magnitude) feed straight into
+            # the softmax, which can make attention poorly calibrated and adds
+            # another unnormalized residual stack on top of the conv path
             self.attNorm = torch.nn.LayerNorm(dims[nStages])
         else:
             self.sha = None
@@ -724,6 +751,9 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         self._filmDims = downWidths + bottleneckWidth + upWidths
 
     def filmDims(self) -> List[int]:
+        # introspection to pass to Film if needed
+        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
+                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
     def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
@@ -767,8 +797,7 @@ class UNetResidualBlock(torch.nn.Module):
         # first down stage's c_in (inDims+t_dim, e.g. 3 for RGB) generally
         # isn't for any reasonable c_norm - clamp down to c_in itself in
         # that case (degrades to per-channel/InstanceNorm-like behavior
-        # only for that one layer; every other stage's width is large
-        # enough that this is a no-op).
+        # only for that one layer; every other stage's width is large enough
         self.norm1 = torch.nn.GroupNorm(c_norm, c_in)
         self.conv1 = torch.nn.Conv2d(c_in, c_out, kernelSize, padding='same')
         self.norm2 = torch.nn.GroupNorm(c_norm, c_out)
@@ -780,13 +809,13 @@ class UNetResidualBlock(torch.nn.Module):
         if self.conv2.bias is not None:
             torch.nn.init.zeros_(self.conv2.bias)
 
-    def forward(self, x: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding, i: int):
+    def forward(self, x: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding, i: int):
         # keep x as the original, untouched block input throughout - self.skip(x)
         # below needs it at its original c_in width, so the transformed path has
         # to live in its own variable rather than reusing/overwriting x. self.skip
         # is always a module (Conv2d or Identity - never None), so no if/else needed.
         h = self.conv1(self.activation(self.norm1(x)))
-        h = embedding.combine(i, h, self.norm2, t_embed)
+        h = embedding.combine(i, h, self.norm2, tEmbed)
         return self.skip(x) + self.conv2(self.activation(h))
 
 
@@ -829,13 +858,13 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     size).
     """
     def __init__(self, inDims: int, channels: List[int], kernelSize: int = 3,
-                 t_dim: int = 1, activation: Optional[torch.nn.Module] = None):
+                 timeDim: int = 1, activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkUNetResidual, self).__init__()
         self.activation = activation if activation is not None else torch.nn.SiLU()
         dims = list(channels)
         nStages = len(channels) - 1
 
-        self.embed = torch.nn.Conv2d(inDims + t_dim, channels[0], 3, padding=1)
+        self.embed = torch.nn.Conv2d(inDims + timeDim, channels[0], 3, padding=1)
         self.norm = torch.nn.GroupNorm(min(8, channels[0]), channels[0])
         self.unembed = torch.nn.Conv2d(channels[0], inDims, kernelSize, padding='same')
         torch.nn.init.zeros_(self.unembed.weight)
@@ -957,10 +986,10 @@ class timeConditionedField(torch.nn.Module):
         tEmbed = self.timeEmbedding(t)
         if isinstance(tEmbed, torch.Tensor) and tEmbed.shape[0] == 1:
             # For CFM and diffusion, t will now be of dimension B x ...
-            # However, for CNFs, t is constant across the batch and will have
-            # shape 1 x 1. This needs to be broadcast across the batch so expand
-            # if necessary! (FiLM embeddings are unbatched per-layer vectors
-            # that already broadcast correctly against z without this step.)
+            # For CNFs, t is constant across the batch and is of shape 1x1.
+            # This needs to be broadcast across the batch so expand if
+            # necessary! (FiLM embeddings are unbatched per-layer vectors
+            # that already broadcast correctly against z without this.)
             tEmbed = tEmbed.expand(z.shape[0], -1)
 
         return self.network(z, tEmbed, self.timeEmbedding)
@@ -987,7 +1016,7 @@ class continuousNormFlow(normFlowModule):
 
         # kinetic energy of the last integration, ∫||f(z,t)||^2 dt per example
         # - a diagnostic/regularization quantity (Finlay et al. 2020), updated
-        # on every _integrate() call that tracks it. Kept as a side-channel``
+        # on every _integrate() call that tracks it. Kept as a side-channel
         # attribute rather than a return value so this class still satisfies
         # normFlowModule's shared (transformed, logDet) signature like every
         # other flow type; anyone holding a continuousNormFlow instance -

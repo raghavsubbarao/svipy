@@ -1,12 +1,12 @@
-import abc
-import math
-from typing import Tuple, List  # Optional, Iterable, Union, overload, Tuple, List
+# import abc
+# import math
+from typing import List  # Tuple, Optional, Iterable, Union, overload, Tuple, List
 # import numpy as np
 import torch
 
 from svipy.model import baseTorchModel
 from svipy.svi.normflow import timeEmbedding, scalarConditionedNetwork, timeConditionedField
-from svipy.svi.diffusion import noiseSchedule, conditionalPath
+from svipy.svi.diffusion import noiseSchedule  #, conditionalPath
 from svipy.llm.transformer import transformerBlock
 
 class linearNoiseSchedule(noiseSchedule):
@@ -57,8 +57,8 @@ class maskedDiscretePath(torch.nn.Module):
 
     @staticmethod
     def _expand(t, x):
-        assert t.dim() == 1 and t.shape[0] == x.shape[0]
-        return t.view(t.shape[0], *([1] * (x.dim() - 1)))
+        assert t.nFreqs() == 1 and t.shape[0] == x.shape[0]
+        return t.view(t.shape[0], *([1] * (x.nFreqs() - 1)))
 
 
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
@@ -102,7 +102,7 @@ class maskedDiffusionLM(baseTorchModel):
     @staticmethod
     def _unpackBatch(data):
         """
-        Accepts either a plain (B, L) token tensor (unconditional pretraining)
+        Accepts either a plain B x L tensor (unconditional pretraining)
         or a (tokens, protect) pair where protect is a (B, L) bool mask of
         positions that are never corrupted (e.g. the prompt) or None.
         """
@@ -184,3 +184,4 @@ class maskedDiffusionLMSampler(torch.nn.Module):
 
     def forward(self, xt: torch.Tensor, s: float, t: float, nSteps: int) -> torch.Tensor:
         return self.interpolate(xt, s, t, nSteps)
+    

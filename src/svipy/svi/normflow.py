@@ -432,19 +432,20 @@ class inverseAutoRegressiveFlow(normFlowModule):
 # time embedding layers
 class timeEmbedding(torch.nn.Module, abc.ABC):
     @abc.abstractmethod
-    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, t_embed) -> torch.Tensor:
+    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
         pass
 
     @staticmethod
-    def _expandToMatch(v: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
-        v: (leadingDim, k) - a per-example (or shared, leadingDim=1) vector.
-        Pads trailing singleton dims and expands so it broadcasts against a
-        spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
+        v: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
+            Pads trailing singleton dims and expands so it broadcasts against a
+            spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
         """
-        if x.dim() > 2:
-            v = v.view(*v.shape, *([1] * (x.dim() - 2))).expand(-1, -1, *x.shape[2:])
-        return v
+        if target.dim() > 2:
+            t = t.view(*t.shape, *([1] * (target.dim() - 2))).expand(-1, -1, *target.shape[2:])
+        return t
+
 
 class identityTimeEmbedding(timeEmbedding):
     def __init__(self):
@@ -453,20 +454,21 @@ class identityTimeEmbedding(timeEmbedding):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
 
-    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, t_embed) -> torch.Tensor:
+    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
         if i == 0:
-            dim = 1 if input.dim() > 2 else -1  # channel axis for spatial x, feature axis for flat x
-            t_embed = self._expandToMatch(t_embed, input)
-            return layer(torch.cat([input, t_embed], dim=dim))
+            dim = 1  # feature axis for flat input (dim=2), channel axis for spatial input (dim > 2)
+            tEmbed = self._expandToMatch(tEmbed, input)
+            return layer(torch.cat([input, tEmbed], dim=dim))
         else:
             return layer(input)
 
+
 class fourierTimeEmbedding(timeEmbedding):
-    def __init__(self, dim: int):
+    def __init__(self, nFreqs: int):
         super().__init__()
-        assert dim % 2 == 0
-        self.dim = dim
-        frequencies = torch.pow(10000.0, -2 * torch.arange(dim // 2) / dim)
+        assert nFreqs % 2 == 0
+        self.nFreqs = nFreqs
+        frequencies = torch.pow(10000.0, -2 * torch.arange(nFreqs // 2) / nFreqs)
         self.register_buffer('frequencies', frequencies)
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
@@ -474,37 +476,39 @@ class fourierTimeEmbedding(timeEmbedding):
         angles = t * self.frequencies  # (B, dim//2,)
         return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (B, dim)
 
-    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, t_embed) -> torch.Tensor:
+    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed) -> torch.Tensor:
         if i == 0:
-            dim = 1 if input.dim() > 2 else -1  # channel axis for spatial x, feature axis for flat x
-            t_embed = self._expandToMatch(t_embed, input)
-            return layer(torch.cat([input, t_embed], dim=dim))
+            dim = 1  # feature axis for flat input (dim=2), channel axis for spatial input (dim > 2)
+            tEmbed = self._expandToMatch(tEmbed, input)
+            return layer(torch.cat([input, tEmbed], dim=dim))
         else:
             return layer(input)
 
+
 class filmTimeEmbedding(timeEmbedding):
-    def __init__(self, nFrequencies: int, outDims: List[int],
+    def __init__(self, nFreqs: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
         # dims: the output width of every FiLM-able layer, in order -
-        # i.e. exactly network.filmDims() for whichever network this
-        # pairs with (scalarConditionedNetworkMLP/CNN). One (gamma, beta)
-        # pair gets produced per entry, sized to that entry's width.
+        #       i.e. exactly network.filmDims() for whichever network
+        #       this pairs with (scalarConditionedNetworkMLP/CNN).
+        #       One (gamma, beta) pair gets produced per entry, sized
+        #       to that entry's width.
         super().__init__()
-        assert nFrequencies % 2 == 0
-        self.nFrequencies = nFrequencies
-        self.dims = outDims
+        assert nFreqs % 2 == 0
+        self.nFreqs = nFreqs
+        self.dims = dims
 
-        frequencies = torch.pow(10000.0, -2 * torch.arange(nFrequencies // 2) / nFrequencies)
+        frequencies = torch.pow(10000.0, -2 * torch.arange(nFreqs // 2) / nFreqs)
         self.register_buffer('frequencies', frequencies)
 
         self.activation = activation if activation is not None else torch.nn.SiLU()
 
         if hiddenDims is None:
             self.net = torch.nn.ModuleList()
-            self.out = torch.nn.Linear(nFrequencies, 2 * sum(self.dims))
+            self.out = torch.nn.Linear(nFreqs, 2 * sum(self.dims))
         else:
-            dims = [nFrequencies] + hiddenDims
+            dims = [nFreqs] + hiddenDims
             self.net = torch.nn.ModuleList([torch.nn.Linear(d_in, d_out)
                                             for d_in, d_out in zip(dims[:-1], dims[1:])])
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
@@ -523,22 +527,22 @@ class filmTimeEmbedding(timeEmbedding):
         betas = [c[..., d:] for c, d in zip(chunks, self.dims)]
         return list(zip(gammas, betas))  # one (gamma_i, beta_i) pair per layer, indexable by i
 
-    def combine(self, i, input, layer, t_embed):
-        gamma, beta = t_embed[i]  # each (leadingDim, d_i)
+    def combine(self, i, input, layer, tEmbed):
+        gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out)
         beta = self._expandToMatch(beta, out)
         return gamma * out + beta
 
 class adaGnTimeEmbedding(filmTimeEmbedding):
-    def __init__(self, nFrequencies: int, outDims: List[int],
+    def __init__(self, nFreqs: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
-        super(adaGnTimeEmbedding, self).__init__(nFrequencies, outDims,
+        super(adaGnTimeEmbedding, self).__init__(nFreqs, dims,
                                                  hiddenDims, activation)
 
-    def combine(self, i, input, layer, t_embed):
-        gamma, beta = t_embed[i]  # each (leadingDim, d_i)
+    def combine(self, i, input, layer, tEmbed):
+        gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out)
         beta = self._expandToMatch(beta, out)

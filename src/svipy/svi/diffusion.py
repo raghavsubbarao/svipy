@@ -82,8 +82,8 @@ class conditionalPath(torch.nn.Module, abc.ABC):
 
     @staticmethod
     def _expand(t, x):
-        assert t.dim() == 1 and t.shape[0] == x.shape[0]
-        return t.view(t.shape[0], *([1] * (x.dim() - 1)))
+        assert t.nFreqs() == 1 and t.shape[0] == x.shape[0]
+        return t.view(t.shape[0], *([1] * (x.nFreqs() - 1)))
 
 
 class reversedConditionalPath(conditionalPath):

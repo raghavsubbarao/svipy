@@ -698,10 +698,11 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
         self.activation = activation if activation is not None else torch.nn.ELU()
         self._timeDim = timeDim
 
-        dims = [inDims + timeDim] + list(channels)
+        dims = [inDims] + list(channels)
         nStages = len(channels)
 
-        self.downs = torch.nn.ModuleList([torch.nn.Conv2d(dims[i], dims[i + 1], kernelSize, padding='same')
+        self.downs = torch.nn.ModuleList([torch.nn.Conv2d(dims[i] + (timeDim if i ==0 else 0),
+                                                          dims[i + 1], kernelSize, padding='same')
                                           for i in range(nStages)])
         self.downsamples = torch.nn.ModuleList([torch.nn.Conv2d(dims[i + 1], dims[i + 1], 4, stride=2, padding=1)
                                                 for i in range(nStages)])

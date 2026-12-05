@@ -80,10 +80,10 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def filmDims(self) -> List[int]:
         pass
 
-    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
-        _, seqLen = z.shape
-        wordEmbeds = self.wordEmbed(z)
-        positionEmbeds = self.positionEmbed(torch.arange(seqLen, device=z.device))
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
+        _, seqLen = input.shape
+        wordEmbeds = self.wordEmbed(input)
+        positionEmbeds = self.positionEmbed(torch.arange(seqLen, device=input.device))
         x = wordEmbeds + positionEmbeds
         if self.dropout:
             x = self.dropout(x)

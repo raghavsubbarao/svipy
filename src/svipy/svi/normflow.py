@@ -553,7 +553,7 @@ class filmTimeEmbedding(timeEmbedding):
         betas = [c[..., d:] for c, d in zip(chunks, self.dims)]
         return list(zip(gammas, betas))  # one (gamma_i, beta_i) pair per layer, indexable by i
 
-    def combine(self, input, tEmbed, layer, i):
+    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int):
         gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out)
@@ -568,7 +568,7 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
         super(adaGnTimeEmbedding, self).__init__(nFreqs, dims,
                                                  hiddenDims, activation)
 
-    def combine(self, input, tEmbed, layer, i):
+    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int):
         gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out)
@@ -594,7 +594,7 @@ class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
         pass
 
     @abc.abstractmethod
-    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         pass
 
 
@@ -627,8 +627,8 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
                                    f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
-    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
-        h = z
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+        h = input
         for i, layer in enumerate(self.layers[:-1]):
             h = self.activation(embedding.combine(h, tEmbed, layer, i))
         return self.layers[-1](h)
@@ -667,8 +667,8 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
                                    f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
-    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
-        h = z
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+        h = input
         for i, layer in enumerate(self.layers[:-1]):
             h = self.activation(embedding.combine(h, tEmbed, layer, i))
         return self.layers[-1](h)
@@ -758,37 +758,37 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
                                    f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
         return self._filmDims
 
-    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
 
-        x = z
+        h = input
         i = 0
         for j, (down, downsample) in enumerate(zip(self.downs, self.downsamples)):
-            x = self.activation(embedding.combine(x, tEmbed, down, i))
+            h = self.activation(embedding.combine(h, tEmbed, down, i))
             i = i + 1
             if self.residuals:
-                x = x + self.activation(embedding.combine(x, tEmbed, self.residuals[j], i))
+                h = h + self.activation(embedding.combine(h, tEmbed, self.residuals[j], i))
                 i = i + 1
-            skips.append(x)
-            x = downsample(x)
+            skips.append(h)
+            h = downsample(h)
 
-        x = self.activation(embedding.combine(x, tEmbed, self.bottleneck, i))
+        h = self.activation(embedding.combine(h, tEmbed, self.bottleneck, i))
         if self.sha:
-            dims = x.shape
-            tokens = x.flatten(2).transpose(1, 2)
+            dims = h.shape
+            tokens = h.flatten(2).transpose(1, 2)
             tokens = tokens + self.sha(self.attNorm(tokens))
-            x = tokens.transpose(1, 2).reshape(dims)
+            h = tokens.transpose(1, 2).reshape(dims)
         i = i + 1
 
         for j, (upsample, up) in enumerate(zip(self.upsamples, self.ups)):
-            x = upsample(x)
-            x = torch.cat([x, skips.pop()], dim=1)
-            x = embedding.combine(x, tEmbed, up, i)
+            h = upsample(h)
+            h = torch.cat([h, skips.pop()], dim=1)
+            h = embedding.combine(h, tEmbed, up, i)
             if j < len(self.ups) - 1:  # no activation on the final output layer, matching
-                x = self.activation(x)  # scalarConditionedNetworkCNN's own convention
+                h = self.activation(h)  # scalarConditionedNetworkCNN's own convention
             i = i + 1
 
-        return x
+        return h
 
 
 class UNetResidualBlock(torch.nn.Module):
@@ -811,14 +811,14 @@ class UNetResidualBlock(torch.nn.Module):
         if self.conv2.bias is not None:
             torch.nn.init.zeros_(self.conv2.bias)
 
-    def forward(self, x: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding, i: int):
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding, i: int):
         # keep x as the original, untouched block input throughout - self.skip(x)
         # below needs it at its original c_in width, so the transformed path has
         # to live in its own variable rather than reusing/overwriting x. self.skip
         # is always a module (Conv2d or Identity - never None), so no if/else needed.
-        h = self.conv1(self.activation(self.norm1(x)))
+        h = self.conv1(self.activation(self.norm1(input)))
         h = embedding.combine(h, tEmbed, self.norm2, i)
-        return self.skip(x) + self.conv2(self.activation(h))
+        return self.skip(input) + self.conv2(self.activation(h))
 
 
 class convolutionalAttention(torch.nn.Module):
@@ -830,11 +830,11 @@ class convolutionalAttention(torch.nn.Module):
         torch.nn.init.zeros_(self.mha.ff.weight)
         torch.nn.init.zeros_(self.mha.ff.bias)
 
-    def forward(self, x: torch.Tensor):
+    def forward(self, input: torch.Tensor):
         # x is of shape B x C x H X W so reshape to apply attention
-        dims = x.shape
-        tokens = self.norm(x).flatten(2).transpose(1, 2)
-        return x + self.mha(tokens).transpose(1, 2).reshape(dims)
+        dims = input.shape
+        tokens = self.norm(input).flatten(2).transpose(1, 2)
+        return input + self.mha(tokens).transpose(1, 2).reshape(dims)
 
 
 class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
@@ -918,38 +918,38 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     def filmDims(self) -> List[int]:
         return self._filmDims
 
-    def forward(self, z: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
 
-        x = self.embed(z)
+        h = self.embed(input)
         i = 0
         for j, (down, downsample) in enumerate(zip(self.downs, self.downsamples)):
-            x = down(x, tEmbed, embedding, i)
-            skips.append(x)
+            h = down(h, tEmbed, embedding, i)
+            skips.append(h)
             i = i + 1
 
-            x = downsample(x)
-            skips.append(x)
+            h = downsample(h)
+            skips.append(h)
 
         # res block
-        x = self.bottleneck[0](x, tEmbed, embedding, i)
+        h = self.bottleneck[0](h, tEmbed, embedding, i)
         i = i + 1
 
         # attention block
-        x = self.bottleneck[1](x)
+        h = self.bottleneck[1](h)
 
         # res block
-        x = self.bottleneck[2](x, tEmbed, embedding, i)
+        h = self.bottleneck[2](h, tEmbed, embedding, i)
         i = i + 1
 
         for j, (upsample, up) in enumerate(zip(self.upsamples, self.ups)):
-            x = upsample(torch.cat([x, skips.pop()], dim=1))
-            x = up(torch.cat([x, skips.pop()], dim=1), tEmbed, embedding, i)
+            h = upsample(torch.cat([h, skips.pop()], dim=1))
+            h = up(torch.cat([h, skips.pop()], dim=1), tEmbed, embedding, i)
             i = i + 1
             if j < len(self.ups) - 1:  # no activation on the final output layer, matching
-                x = self.activation(x)  # scalarConditionedNetworkCNN's own convention
+                h = self.activation(h)  # scalarConditionedNetworkCNN's own convention
 
-        return self.unembed(self.activation(self.norm(x)))
+        return self.unembed(self.activation(self.norm(h)))
 
 
 # probes for hutchinson estimator

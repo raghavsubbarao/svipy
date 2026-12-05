@@ -1,5 +1,24 @@
 from svipy.model import baseTorchModel, baseLossTracker, lossTrackerCollection, earlyStopping, paramAnnealer, reshape
 
+from .llm.transformer import (
+    transformerBlock
+)
+
+from .llm.diffusion import (
+    linearNoiseSchedule,
+    trigonometricNoiseSchedule,
+    maskedDiscretePath,
+    scalarConditionedDiffusionTransformer,
+    maskedDiffusionLM,
+    maskedDiffusionLMSampler
+)
+
+from .recurrent.attention import(
+    multiHeadAttention,
+    multiHeadAttentionTorch,
+    multiHeadAttentionTorchSDP
+)
+
 from svipy.svi.vae import (
     vaeEncoder,
     vaeDecoder,
@@ -30,14 +49,19 @@ from svipy.svi.normflow import (
 )
 
 from svipy.svi.diffusion import (
+    noiseSchedule,
+    normalNoiseSchedule,
     conditionalPath,
     reversedConditionalPath,
-    linearConditionalPath,
+    optimalTransportNoiseSchedule,
+    linearOTNoiseSchedule,
+    optimalTransportConditionalPath,
     conditionalFlowMatcher,
+    varPreservingNoiseSchedule,
+    trigonometricVarPreservingNoiseSchedule,
+    cosineDDPMVarPreservingNoiseSchedule,
+    linearVarPreservingNoiseSchedule,
     varPreservingConditionalPath,
-    varPreservingConditionalPathTrigonometric,
-    varPreservingConditionalPathDDPMCosine,
-    varPreservingConditionalPathLinear,
     conditionalScoreMatcher,
     diffusionSampler
 )

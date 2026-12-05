@@ -2,7 +2,7 @@ import abc
 import math
 import numpy as np
 
-from typing import Optional, Iterable, Union, overload, Tuple, List
+from typing import Optional, Sequence, Union, overload, Tuple, List
 
 import torch
 from torchdiffeq import odeint_adjoint, odeint
@@ -20,9 +20,9 @@ class normFlowModule(torch.nn.Module, abc.ABC):
     """
 
     @abc.abstractmethod
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
         """
-        :param y: B x ... tensor where B=batch_size
+        :param input: B x ... tensor where B=batch_size
         :return: tensor of size (B,) of log determinant of the Jacobian dx/dz
         """
         pass
@@ -41,19 +41,19 @@ class normFlowSequential(torch.nn.Sequential, normFlowModule):
     def __init__(self, *args) -> None:
         super(normFlowSequential, self).__init__(*args)
 
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
-        ll = torch.zeros(y.shape[0])
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
+        ll = torch.zeros(input.shape[0])
         for module in self:
-            ll = ll + module.forwardLogDetJacobian(y)
-            y, _ = module(y)
+            ll = ll + module.forwardLogDetJacobian(input)
+            input, _ = module(input)
         return ll
 
-    def forward(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
+    def forward(self, input: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         ll = []
         for module in self:
-            y, fldj = module(y)
+            input, fldj = module(input)
             ll.append(fldj)
-        return y, torch.sum(torch.stack(ll, -1), 1)
+        return input, torch.sum(torch.stack(ll, -1), 1)
 
 
 class normFlowPrior(abc.ABC):
@@ -73,22 +73,21 @@ class normFlowPriorUniform(normFlowPrior):
     def __init__(self, flow: normFlowModule):
         super(normFlowPriorUniform, self).__init__(flow)
 
-    def baseLikelihood(self, u):
+    def baseLikelihood(self, z: torch.Tensor):
         return 0
 
 class normFlowPriorNormal(normFlowPrior):
     def __init__(self, flow: normFlowModule):
         super(normFlowPriorNormal, self).__init__(flow)
 
-    def baseLikelihood(self, u):
-        dim = u.flatten(start_dim=1).shape[1]
-        return -0.5 * (u.pow(2).flatten(start_dim=1).sum(dim=1) + dim * math.log(2 * math.pi))
+    def baseLikelihood(self, z: torch.Tensor):
+        dim = z.flatten(start_dim=1).shape[1]
+        return -0.5 * (z.pow(2).flatten(start_dim=1).sum(dim=1) + dim * math.log(2 * math.pi))
 
 
 class normFlowPosterior:
     def __init__(self, flow: normFlowModule):
         self.flow = flow
-        # self.dim = dim
 
     def logDetJacobian(self, u: torch.Tensor) -> torch.Tensor:
         _, logDet = self.flow(u)
@@ -110,10 +109,10 @@ class nvpBatchNorm2d(torch.nn.modules.BatchNorm2d, normFlowModule):
                                              track_running_stats, device, dtype)
         self._current_var = self.running_var  # safe default before any forward pass
 
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
         lp = torch.log(self.weight) if self.affine else 0
         ildj = lp - 0.5 * torch.log(self._current_var + self.eps)
-        return torch.sum(torch.flatten(ildj.view([1, self.num_features, 1, 1]).expand_as(y), 1), 1)
+        return torch.sum(torch.flatten(ildj.view([1, self.num_features, 1, 1]).expand_as(input), 1), 1)
 
     def forward(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """
@@ -183,8 +182,8 @@ class realNVPCouplingLayer(normFlowModule):
         assert(mask.shape == tuple(dims))
         return mask
 
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
-        s = self.sScale * torch.tanh(self.s(self.mask * y))
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
+        s = self.sScale * torch.tanh(self.s(self.mask * input))
         return torch.sum(torch.flatten((1 - self.mask) * s, 1), 1)
 
     def forward(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -192,7 +191,7 @@ class realNVPCouplingLayer(normFlowModule):
         s = self.sScale * torch.tanh(self.s(self.mask * y))
         out = self.mask * y + (1 - self.mask) * (y * torch.exp(s) + t)
         ll = torch.sum(torch.flatten((1 - self.mask) * s, 1), 1)
-        ll = ll - self.weightDecay * torch.sum(self.sScale ** 2) / y.shape[0]
+        ll = ll - self.weightDecay * torch.sum(self.sScale * self.sScale) / y.shape[0]
         return out, ll
 
 
@@ -314,16 +313,17 @@ class madeLayer(torch.nn.Linear):
         self.register_buffer("outIndex", outIndex)
         self.register_buffer("mask", mask)
 
-    def forward(self, y: torch.Tensor) -> torch.Tensor:
-        return torch.nn.functional.linear(y, self.weight * self.mask, self.bias)
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        return torch.nn.functional.linear(input, self.weight * self.mask, self.bias)
 
 
 class maskedAutoRegressiveFlow(normFlowModule):
-    def __init__(self, dims: Iterable[int], activation: Optional[torch.nn.Module] = None):
+    def __init__(self, dims: Sequence[int], activation: Optional[torch.nn.Module] = None):
         super(maskedAutoRegressiveFlow, self).__init__()
         self.madeList = torch.nn.ModuleList()
 
         self.dim = dims[0]
+        assert self.dim > 0, "MAF dimension should be positive"
         self.register_buffer("index", torch.randperm(self.dim))
         self.activation = activation if activation is not None else torch.nn.ReLU()
 
@@ -357,23 +357,23 @@ class maskedAutoRegressiveFlow(normFlowModule):
         return x, torch.sum(p[..., 1], -1)
 
     def normalize(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        p = x
+        eps = x
         for layer in self.madeList[:-1]:
-            p = self.activation(layer(p))
-        p = self.madeList[-1](p)  # no relu on the final step!
-        p = p.reshape(*p.shape[:-1], -1, 2)
-        return (x - p[..., 0]) / torch.exp(p[..., 1]), -torch.sum(p[..., 1], -1)
+            eps = self.activation(layer(eps))
+        eps = self.madeList[-1](eps)  # no relu on the final step!
+        eps = eps.reshape(*eps.shape[:-1], -1, 2)
+        return (x - eps[..., 0]) / torch.exp(eps[..., 1]), -torch.sum(eps[..., 1], -1)
 
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         return self.normalize(x)
 
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
-        _, lpt = self.forward(y)
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
+        _, lpt = self.forward(input)
         return lpt
 
 
 class inverseAutoRegressiveFlow(normFlowModule):
-    def __init__(self, dims: Iterable[int], activation: Optional[torch.nn.Module] = None):
+    def __init__(self, dims: Sequence[int], activation: Optional[torch.nn.Module] = None):
         super(inverseAutoRegressiveFlow, self).__init__()
         self.madeList = torch.nn.ModuleList()
 
@@ -421,8 +421,8 @@ class inverseAutoRegressiveFlow(normFlowModule):
     def forward(self, x: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         return self.generate(x)
 
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
-        _, lpt = self.forward(y)
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
+        _, lpt = self.forward(input)
         return lpt
 
 
@@ -432,19 +432,20 @@ class inverseAutoRegressiveFlow(normFlowModule):
 # time embedding layers
 class timeEmbedding(torch.nn.Module, abc.ABC):
     @abc.abstractmethod
-    def combine(self, i: int, x: torch.Tensor, layer: torch.nn.Module, t_embed) -> torch.Tensor:
+    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
         pass
 
     @staticmethod
-    def _expandToMatch(v: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
-        v: (leadingDim, k) - a per-example (or shared, leadingDim=1) vector.
-        Pads trailing singleton dims and expands so it broadcasts against a
-        spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
+        v: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
+            Pads trailing singleton dims and expands so it broadcasts against a
+            spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
         """
-        if x.dim() > 2:
-            v = v.view(*v.shape, *([1] * (x.dim() - 2))).expand(-1, -1, *x.shape[2:])
-        return v
+        if target.dim() > 2:
+            t = t.view(*t.shape, *([1] * (target.dim() - 2))).expand(-1, -1, *target.shape[2:])
+        return t
+
 
 class identityTimeEmbedding(timeEmbedding):
     def __init__(self):
@@ -453,20 +454,21 @@ class identityTimeEmbedding(timeEmbedding):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
 
-    def combine(self, i: int, x: torch.Tensor, layer: torch.nn.Module, t_embed) -> torch.Tensor:
+    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed: torch.Tensor) -> torch.Tensor:
         if i == 0:
-            dim = 1 if x.dim() > 2 else -1  # channel axis for spatial x, feature axis for flat x
-            t_embed = self._expandToMatch(t_embed, x)
-            return layer(torch.cat([x, t_embed], dim=dim))
+            dim = 1  # feature axis for flat input (dim=2), channel axis for spatial input (dim > 2)
+            tEmbed = self._expandToMatch(tEmbed, input)
+            return layer(torch.cat([input, tEmbed], dim=dim))
         else:
-            return layer(x)
+            return layer(input)
+
 
 class fourierTimeEmbedding(timeEmbedding):
-    def __init__(self, dim: int):
+    def __init__(self, nFreqs: int):
         super().__init__()
-        assert dim % 2 == 0
-        self.dim = dim
-        frequencies = torch.pow(10000.0, -2 * torch.arange(dim // 2) / dim)
+        assert nFreqs % 2 == 0
+        self.nFreqs = nFreqs
+        frequencies = torch.pow(10000.0, -2 * torch.arange(nFreqs // 2) / nFreqs)
         self.register_buffer('frequencies', frequencies)
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
@@ -474,37 +476,39 @@ class fourierTimeEmbedding(timeEmbedding):
         angles = t * self.frequencies  # (B, dim//2,)
         return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (B, dim)
 
-    def combine(self, i: int, x: torch.Tensor, layer: torch.nn.Module, t_embed) -> torch.Tensor:
+    def combine(self, i: int, input: torch.Tensor, layer: torch.nn.Module, tEmbed) -> torch.Tensor:
         if i == 0:
-            dim = 1 if x.dim() > 2 else -1  # channel axis for spatial x, feature axis for flat x
-            t_embed = self._expandToMatch(t_embed, x)
-            return layer(torch.cat([x, t_embed], dim=dim))
+            dim = 1  # feature axis for flat input (dim=2), channel axis for spatial input (dim > 2)
+            tEmbed = self._expandToMatch(tEmbed, input)
+            return layer(torch.cat([input, tEmbed], dim=dim))
         else:
-            return layer(x)
+            return layer(input)
+
 
 class filmTimeEmbedding(timeEmbedding):
-    def __init__(self, nFrequencies: int, outDims: List[int],
+    def __init__(self, nFreqs: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
         # dims: the output width of every FiLM-able layer, in order -
-        # i.e. exactly network.filmDims() for whichever network this pairs
-        # with (scalarConditionedNetworkMLP/CNN). One (gamma, beta) pair gets
-        # produced per entry, sized to that entry's width.
+        #       i.e. exactly network.filmDims() for whichever network
+        #       this pairs with (scalarConditionedNetworkMLP/CNN).
+        #       One (gamma, beta) pair gets produced per entry, sized
+        #       to that entry's width.
         super().__init__()
-        assert nFrequencies % 2 == 0
-        self.nFrequencies = nFrequencies
-        self.dims = outDims
+        assert nFreqs % 2 == 0
+        self.nFreqs = nFreqs
+        self.dims = dims
 
-        frequencies = torch.pow(10000.0, -2 * torch.arange(nFrequencies // 2) / nFrequencies)
+        frequencies = torch.pow(10000.0, -2 * torch.arange(nFreqs // 2) / nFreqs)
         self.register_buffer('frequencies', frequencies)
 
         self.activation = activation if activation is not None else torch.nn.SiLU()
 
         if hiddenDims is None:
             self.net = torch.nn.ModuleList()
-            self.out = torch.nn.Linear(nFrequencies, 2 * sum(self.dims))
+            self.out = torch.nn.Linear(nFreqs, 2 * sum(self.dims))
         else:
-            dims = [nFrequencies] + hiddenDims
+            dims = [nFreqs] + hiddenDims
             self.net = torch.nn.ModuleList([torch.nn.Linear(d_in, d_out)
                                             for d_in, d_out in zip(dims[:-1], dims[1:])])
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
@@ -523,27 +527,28 @@ class filmTimeEmbedding(timeEmbedding):
         betas = [c[..., d:] for c, d in zip(chunks, self.dims)]
         return list(zip(gammas, betas))  # one (gamma_i, beta_i) pair per layer, indexable by i
 
-    def combine(self, i, x, layer, t_embed):
-        gamma, beta = t_embed[i]  # each (leadingDim, d_i)
-        out = layer(x)
+    def combine(self, i, input, layer, tEmbed):
+        gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
+        out = layer(input)
         gamma = self._expandToMatch(gamma, out)
         beta = self._expandToMatch(beta, out)
         return gamma * out + beta
 
 class adaGnTimeEmbedding(filmTimeEmbedding):
-    def __init__(self, nFrequencies: int, outDims: List[int],
+    def __init__(self, nFreqs: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
-        super().__init__(nFrequencies, outDims, hiddenDims, activation)
+        super(adaGnTimeEmbedding, self).__init__(nFreqs, dims,
+                                                 hiddenDims, activation)
 
-    def combine(self, i, x, layer, t_embed):
-        gamma, beta = t_embed[i]  # each (leadingDim, d_i)
-        out = layer(x)
+    def combine(self, i, input, layer, tEmbed):
+        gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
+        out = layer(input)
         gamma = self._expandToMatch(gamma, out)
         beta = self._expandToMatch(beta, out)
         return (1 + gamma) * out + beta
 
-# take input and time to produce flow/velocity fields
+
 class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
     """
     Consumes a state tensor z (B x ...) together with an already-computed,
@@ -564,6 +569,7 @@ class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
     @abc.abstractmethod
     def forward(self, z: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         pass
+
 
 class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     """
@@ -598,6 +604,7 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
         for i, layer in enumerate(self.layers[:-1]):
             h = self.activation(embedding.combine(i, h, layer, t_embed))
         return self.layers[-1](h)
+
 
 class scalarConditionedNetworkCNN(scalarConditionedNetwork):
     """
@@ -637,6 +644,7 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
         for i, layer in enumerate(self.layers[:-1]):
             h = self.activation(embedding.combine(i, h, layer, t_embed))
         return self.layers[-1](h)
+
 
 class scalarConditionedNetworkUNet(scalarConditionedNetwork):
     """
@@ -681,7 +689,7 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
             # dims has nStages+1 entries (0..nStages) - the bottleneck width is
             # dims[nStages] == dims[-1], same value self.bottleneck itself uses.
             self.sha = multiHeadAttentionTorchSDP(dims[nStages], dims[nStages], 4,
-                                                  bias=True, is_causal=False)
+                                                  bias=True, isCausal=False)
             # pre-norm before the attention residual, standard transformer-block
             # practice - without it the un-normalized bottleneck activations
             # (already FiLM-scaled, arbitrary magnitude) feed straight into the
@@ -768,7 +776,8 @@ class UNetResidualBlock(torch.nn.Module):
         self.activation = activation if activation is not None else torch.nn.SiLU()
 
         torch.nn.init.zeros_(self.conv2.weight)
-        torch.nn.init.zeros_(self.conv2.bias)
+        if self.conv2.bias is not None:
+            torch.nn.init.zeros_(self.conv2.bias)
 
     def forward(self, x: torch.Tensor, t_embed: torch.Tensor, embedding: timeEmbedding, i: int):
         # keep x as the original, untouched block input throughout - self.skip(x)
@@ -783,7 +792,7 @@ class convolutionalAttention(torch.nn.Module):
     def __init__(self, c_in: int, c_out: int, nHeads: int):
         super(convolutionalAttention, self).__init__()
         self.norm = torch.nn.GroupNorm(num_groups=8, num_channels=c_in)
-        self.mha = multiHeadAttentionTorchSDP(c_in, c_out, nHeads, bias=True, is_causal=False)
+        self.mha = multiHeadAttentionTorchSDP(c_in, c_out, nHeads, bias=True, isCausal=False)
 
         torch.nn.init.zeros_(self.mha.ff.weight)
         torch.nn.init.zeros_(self.mha.ff.bias)
@@ -916,14 +925,15 @@ def gaussianProbe(z: torch.Tensor) -> torch.Tensor:
 def rademacherProbe(z: torch.Tensor) -> torch.Tensor:
     return torch.randint(0, 2, z.shape, device=z.device, dtype=z.dtype) * 2 - 1
 
+
 class timeConditionedField(torch.nn.Module):
     """
-    Pairs a time embedding with a timeConditionedNetwork that consumes z and
+    Pairs a time embedding with a scalarConditionedNetwork that consumes z and
     the embedded time together. Owns exactly the time-handling logic that's
     independent of the network's architecture — looking up (or passing
     through) the time embedding, and broadcasting a single shared t (as used
     by a continuousNormFlow's ODE solver, where every row of the batch is at
-    the same integration time) across the batch when needed. Everything about
+    the same integration time) across the batch as required. Everything about
     how z and the embedded time actually combine — concatenation, FiLM,
     convolutional broadcasting, etc. — is the injected network's
     responsibility, letting the same field/hutchinsonTrace/CNF machinery work
@@ -1048,16 +1058,16 @@ class continuousNormFlow(normFlowModule):
         else:
             return self.generate(y)
 
-    def forwardLogDetJacobian(self, y: torch.Tensor, **kwargs) -> torch.Tensor:
-        _, lpt = self.forward(y)
+    def forwardLogDetJacobian(self, input: torch.Tensor, **kwargs) -> torch.Tensor:
+        _, lpt = self.forward(input)
         return lpt
 
 
 if __name__ == "__main__":
     m = nvpBatchNorm2d(100)
-    input = torch.randn(20, 100, 35, 45)
-    output = m(input)
-    output = m.forwardLogDetJacobian(input)
+    x = torch.randn(20, 100, 35, 45)
+    y = m(x)
+    y = m.forwardLogDetJacobian(x)
 
     shape = (1, 28, 28)
     planes = 64

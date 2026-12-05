@@ -82,19 +82,19 @@ class singleCausalAttention(torch.nn.Module):
 class multiHeadAttention(torch.nn.Module):
 
     def __init__(self, n_in: int, n_out: int, nHeads: int, contextLength: Optional[int] = None,
-                 dropout: float = 0., bias: bool = False, is_causal: bool = True):
+                 dropout: float = 0., bias: bool = False, isCausal: bool = True):
         super(multiHeadAttention, self).__init__()
 
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
-        assert (not is_causal) or (contextLength is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLength is not None), "contextLength required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
         self.nHeads = nHeads
         self.dHead = n_out // nHeads
         self.contextLength = contextLength
-        self.is_causal = is_causal
+        self.is_causal = isCausal
 
         self.Wqkv = torch.nn.Linear(n_in, 3 * n_out, bias=bias)
         self.ff = torch.nn.Linear(n_out, n_out)  # linear layer to combine outputs
@@ -104,7 +104,7 @@ class multiHeadAttention(torch.nn.Module):
         else:
             self.dropout = None
 
-        if is_causal:
+        if isCausal:
             self.register_buffer("mask", torch.triu(torch.ones(contextLength, contextLength), diagonal=1).bool())
 
     def forward(self, y):
@@ -136,26 +136,26 @@ class multiHeadAttention(torch.nn.Module):
 class multiHeadAttentionTorch(torch.nn.Module):
 
     def __init__(self, n_in: int, n_out: int, nHeads: int, contextLength: Optional[int] = None,
-                 dropout: float = 0., bias: bool = False, is_causal: bool = True, needWts: bool = True):
+                 dropout: float = 0., bias: bool = False, isCausal: bool = True, needWts: bool = True):
         super(multiHeadAttentionTorch, self).__init__()
 
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
-        assert (not is_causal) or (contextLength is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLength is not None), "contextLength required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
         self.nHeads = nHeads
         self.dHead = n_out // nHeads
         self.contextLength = contextLength
-        self.is_causal = is_causal
+        self.is_causal = isCausal
         self.needWeights = needWts
 
         self.mha = torch.nn.MultiheadAttention(embed_dim=n_out, num_heads=nHeads, dropout=dropout,
                                                bias=bias, add_bias_kv=bias, batch_first=True)
 
         self.ff = torch.nn.Linear(n_out, n_out)  # linear layer to combine outputs
-        if is_causal:
+        if isCausal:
             self.register_buffer("mask", torch.triu(torch.ones(contextLength, contextLength), diagonal=1).bool())
 
     def forward(self, y):
@@ -174,7 +174,7 @@ class multiHeadAttentionTorch(torch.nn.Module):
 class multiHeadAttentionTorchSDP(torch.nn.Module):
 
     def __init__(self, n_in: int, n_out: int, nHeads: int, contextLength: Optional[int] = None,
-                 dropout: float = 0., bias: bool = False, is_causal: bool = True):
+                 dropout: float = 0., bias: bool = False, isCausal: bool = True):
         super(multiHeadAttentionTorchSDP, self).__init__()
 
         # output dimension must be a multiple of n_heads
@@ -183,7 +183,7 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
         # contextLength is not really required here since
         # torch builds the mask within the SDP call.
         # retained here for symmetry with other classes.
-        assert (not is_causal) or (contextLength is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLength is not None), "contextLength required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
@@ -191,7 +191,7 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
         self.dHead = n_out // nHeads
         self.contextLength = contextLength
         self.dropout = dropout
-        self.is_causal = is_causal
+        self.is_causal = isCausal
 
         self.Wqkv = torch.nn.Linear(n_in, 3 * n_out, bias=bias)
         self.ff = torch.nn.Linear(n_out, n_out)  # linear layer to combine outputs

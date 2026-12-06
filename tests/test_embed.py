@@ -15,6 +15,8 @@ from svipy.embed import (
     fourierTimeEmbedding,
     filmTimeEmbedding,
     sinusoidalPositionEmbedding,
+    nullTimeEmbedding,
+    nullPositionEmbedding,
 )
 
 D = 16
@@ -106,3 +108,22 @@ def test_frequencies_buffer_key_unchanged(make):
     module = make()
     assert "frequencies" in module.state_dict()
     assert torch.allclose(module.state_dict()["frequencies"], sinusoidalFrequencies(D))
+
+
+# ------------------------ null objects ------------------------
+
+def test_null_time_embedding_ignores_time():
+    emb = nullTimeEmbedding()
+    layer = torch.nn.Linear(D, 3)
+    x = torch.rand(4, D)
+    tEmbed = emb(torch.rand(4))
+    assert tEmbed.shape == (4, 1)
+    for i in range(3):   # every layer index applies the layer to x alone
+        assert torch.equal(emb.combine(x, tEmbed, layer, i), layer(x))
+
+
+def test_null_position_embedding_adds_nothing():
+    emb = nullPositionEmbedding(D)
+    x = torch.rand(2, 12, D)
+    out = x + emb(torch.arange(12))
+    assert out.shape == x.shape and torch.equal(out, x)

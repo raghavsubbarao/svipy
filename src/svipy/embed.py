@@ -4,6 +4,34 @@ from typing import Optional, Tuple, List
 import torch
 
 #################################
+#   Shared sinusoidal features  #
+#################################
+# Fourier time embeddings, sinusoidal position embeddings and (later) RoPE
+# all use the same geometric frequency ladder base^(-2i/nDims), i = 0..nDims/2-1.
+# These are plain functions rather than a shared base class: the classes
+# that use them have different contracts (combine vs additive vs rotation),
+# so they share maths, not an interface.
+def sinusoidalFrequencies(nDims: int, base: float = 10000.0) -> torch.Tensor:
+    """
+    :param nDims: embedding width, must be even
+    :param base: longest wavelength scale (10000 in Vaswani et al.)
+    :return: (nDims // 2,) frequencies base^(-2i/nDims)
+    """
+    assert nDims % 2 == 0, f"nDims must be even, got {nDims}"
+    return torch.pow(base, -2 * torch.arange(nDims // 2) / nDims)
+
+
+def sinusoidalFeatures(x: torch.Tensor, frequencies: torch.Tensor) -> torch.Tensor:
+    """
+    :param x: scalar or (N,) values (times or positions); flattened to (N, 1)
+    :param frequencies: (nDims // 2,) from sinusoidalFrequencies
+    :return: (N, nDims) features [sin(x * f), cos(x * f)]
+    """
+    angles = x.reshape(-1, 1) * frequencies
+    return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
+
+
+#################################
 #        Time Embeddings        #
 #################################
 # Shared home for every embedding that turns a scalar (time, position, ...)
@@ -66,16 +94,12 @@ class identityTimeEmbedding(timeEmbedding):
 class fourierTimeEmbedding(timeEmbedding):
     def __init__(self, nDims: int):
         super().__init__()
-        assert nDims % 2 == 0
         self.nDims = nDims
-        self.nFreqs = nDims // 2
-        frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
-        self.register_buffer('frequencies', frequencies)
+        self.register_buffer('frequencies', sinusoidalFrequencies(nDims))
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
-        t = t.reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
-        angles = t * self.frequencies  # (B, dim//2,)
-        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (B, dim)
+        # (B,) or scalar/shared t -> (B, nDims) or (1, nDims)
+        return sinusoidalFeatures(t, self.frequencies)
 
     def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int) -> torch.Tensor:
         if i == 0:
@@ -104,13 +128,9 @@ class filmTimeEmbedding(timeEmbedding):
         #       i.e. exactly network.filmDims() for whichever network
         #       this pairs. One (gamma, beta) pair gets produced per entry
         super().__init__()
-        assert nDims % 2 == 0
         self.nDims = nDims
-        self.nFreqs = nDims // 2
         self.dims = dims
-
-        frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
-        self.register_buffer('frequencies', frequencies)
+        self.register_buffer('frequencies', sinusoidalFrequencies(nDims))
 
         self.activation = activation if activation is not None else torch.nn.SiLU()
 
@@ -124,9 +144,7 @@ class filmTimeEmbedding(timeEmbedding):
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
 
     def forward(self, t: torch.Tensor) -> List[Tuple[torch.Tensor, torch.Tensor]]:
-        t = t.reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
-        angles = t * self.frequencies  # (B, dim//2)
-        h = torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)  # (B, dim)
+        h = sinusoidalFeatures(t, self.frequencies)  # (B, nDims) or (1, nDims)
         for layer in self.net:
             h = self.activation(layer(h))  # (leadingDim, 2 * sum(dims))
         params = self.out(h)  # no activation on final step
@@ -266,12 +284,8 @@ class learnablePositionEmbedding(positionEmbedding):
 class sinusoidalPositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int):
         super().__init__(nDims)
-        assert nDims % 2 == 0
-        self.nFreqs = nDims // 2
-        frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
-        self.register_buffer('frequencies', frequencies)
+        self.register_buffer('frequencies', sinusoidalFrequencies(nDims))
 
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
-        positions = positions.reshape(-1, 1)
-        angles = positions * self.frequencies
-        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
+        assert positions.dim() == 1
+        return sinusoidalFeatures(positions, self.frequencies)   # (L, nDims)

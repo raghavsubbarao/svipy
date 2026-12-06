@@ -35,15 +35,24 @@ class maskedDiscretePath(torch.nn.Module):
         self.maskIndex = vocabSize
         self.nTokens = vocabSize + 1
         self.tEps = tEps
+        assert self.checkNoiseSchedule(), \
+            (f"{type(schedule).__name__} is not a valid masking schedule: alpha (the "
+             f"token survival probability) must satisfy alpha(0)=1, alpha(1)~0 and be "
+             f"non-increasing on [0, 1]")
 
-    def checkNoiseSchedule(self) -> bool:
-        # alpha(0) == 1
-        assert self.schedule.alpha(torch.zeros((1, 1))) == torch.ones((1, 1))
+    def checkNoiseSchedule(self, tol: float = 1.0e-6, nGrid: int = 101) -> bool:
+        """
+        alpha(t) is the probability a token survives (is not masked) to time t,
+        so a valid masking schedule must start with nothing masked, end with
+        everything masked, and never unmask a token as t increases.
+        """
+        alpha = self.schedule.alpha(torch.linspace(0., 1., nGrid))
 
-        # alpha(1) ~ 0
-        assert self.schedule.alpha(torch.ones((1, 1))) <= 1.0e-6
+        startsClean = abs(alpha[0].item() - 1.) <= tol             # alpha(0) == 1
+        endsMasked = abs(alpha[-1].item()) <= tol                  # alpha(1) ~ 0
+        nonIncreasing = bool((torch.diff(alpha) <= tol).all())     # alpha non-increasing
 
-        # alpha non-incrasing
+        return startsClean and endsMasked and nonIncreasing
 
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor, protect=None):
         tx = self._expand(t, xNoise)

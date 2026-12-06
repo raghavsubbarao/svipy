@@ -78,7 +78,8 @@ class maskedDiscretePath(torch.nn.Module):
 
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
-                 nLayers: int, dropout: float = 0., bias:bool=False, isCausal: bool=False):
+                 nLayers: int, dropout: float = 0., bias:bool=False, isCausal: bool=False,
+                 ):
         super(scalarConditionedDiffusionTransformer, self).__init__()
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
         self.positionEmbed = torch.nn.Embedding(contextLength, embedDim)

@@ -237,34 +237,34 @@ class positionEmbedding(torch.nn.Module, abc.ABC):
     """
     Abstract base class for position embeddings.
     """
-    def __init__(self):
+    def __init__(self, nDims: int):
         super(positionEmbedding, self).__init__()
+        self.nDims = nDims
 
     @abc.abstractmethod
-    def forward(self, t: torch.Tensor) -> torch.Tensor:
+    def forward(self, positions: torch.Tensor) -> torch.Tensor:
         pass
 
 
 class learnablePositionEmbedding(positionEmbedding):
-    def __init__(self, length: int, dims: int):
-        super(learnablePositionEmbedding, self).__init__()
-        self.embedding = torch.nn.Embedding(length, dims)
+    def __init__(self, nDims: int, length: int):
+        super(learnablePositionEmbedding, self).__init__(nDims)
+        self.embedding = torch.nn.Embedding(length, nDims)
 
-    def forward(self, t: torch.Tensor) -> torch.Tensor:
-        assert torch.max(t) < self.embedding.num_embeddings
-        return self.embedding(t)   # (B, dim)
+    def forward(self, positions: torch.Tensor) -> torch.Tensor:
+        assert torch.max(positions) < self.embedding.num_embeddings
+        return self.embedding(positions)
 
 
-class sinusidalPositionEmbedding(positionEmbedding):
+class sinusoidalPositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int):
-        super().__init__()
+        super().__init__(nDims)
         assert nDims % 2 == 0
-        self.nDims = nDims
         self.nFreqs = nDims // 2
         frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
         self.register_buffer('frequencies', frequencies)
 
-    def forward(self, t: torch.Tensor) -> torch.Tensor:
-        t = t.reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
-        angles = t * self.frequencies  # (B, dim//2,)
-        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (B, dim)
+    def forward(self, positions: torch.Tensor) -> torch.Tensor:
+        positions = positions.reshape(-1, 1)
+        angles = positions * self.frequencies
+        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)

@@ -22,11 +22,11 @@ class noiseSchedule(abc.ABC):
         pass
 
     @abc.abstractmethod
-    def alpha(self, t):
+    def alpha(self, t: torch.Tensor) -> torch.Tensor:
         pass
 
     @abc.abstractmethod
-    def dalpha(self, t):
+    def dalpha(self, t: torch.Tensor) -> torch.Tensor:
         pass
 
 
@@ -39,11 +39,11 @@ class normalNoiseSchedule(noiseSchedule, abc.ABC):
         super(normalNoiseSchedule, self).__init__()
 
     @abc.abstractmethod
-    def sigma(self, t):
+    def sigma(self, t: torch.Tensor) -> torch.Tensor:
         pass
 
     @abc.abstractmethod
-    def dsigma(self, t):
+    def dsigma(self, t: torch.Tensor) -> torch.Tensor:
         pass
 
 
@@ -85,6 +85,18 @@ class conditionalPath(torch.nn.Module, abc.ABC):
         assert t.dim() == 1 and t.shape[0] == x.shape[0]
         return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
+    def alpha(self, t: torch.Tensor) -> torch.Tensor:
+        return self.schedule.alpha(t)
+
+    def dalpha(self, t: torch.Tensor) -> torch.Tensor:
+        return self.schedule.dalpha(t)
+
+    def sigma(self, t: torch.Tensor) -> torch.Tensor:
+        return self.schedule.sigma(t)
+
+    def dsigma(self, t: torch.Tensor) -> torch.Tensor:
+        return self.schedule.dsigma(t)
+
 
 class reversedConditionalPath(conditionalPath):
     """
@@ -105,7 +117,13 @@ class reversedConditionalPath(conditionalPath):
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         # t is unexpanded of dimension (B,) here - the wrapped path does its own _expand
         xt, ut = self.path(xNoise, xData, 1. - t)
-        return xt, self.reverseSign * ut
+        return xt, -ut
+
+    def dalpha(self, t: torch.Tensor) -> torch.Tensor:
+        return -self.schedule.dalpha(t)
+
+    def dsigma(self, t: torch.Tensor) -> torch.Tensor:
+        return -self.schedule.dsigma(t)
 
 #################################
 #         Flow Matching         #
@@ -163,8 +181,8 @@ class optimalTransportConditionalPath(conditionalPath):
         :return: tensor of size (B,...) xt and velocities
         """
         tx = self._expand(t, xNoise)
-        return (self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise,
-                self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise)
+        return (self.alpha(tx) * xData + self.sigma(tx) * xNoise,
+                self.dalpha(tx) * xData + self.dsigma(tx) * xNoise)
 
 
 class conditionalFlowMatcher(baseTorchModel):
@@ -278,9 +296,9 @@ class varPreservingConditionalPath(conditionalPath):
         :return: tensor of size (B,...) xt and scores
         """
         tx = self._expand(t, xNoise)
-        xt = self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise
+        xt = self.alpha(tx) * xData + self.sigma(tx) * xNoise
         if self.target == 'velocity':
-            target = self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
+            target = self.dalpha(tx) * xData + self.dsigma(tx) * xNoise
         elif self.target == 'score':
             # the score is given by -xn/sigma(t), but we return -xn as
             # the regression target. this is to avoid the loss driven by
@@ -322,8 +340,8 @@ class conditionalScoreMatcher(baseTorchModel):
         if self.reweight:
             assert isinstance(self.pathGenerator.schedule, varPreservingNoiseSchedule), \
                 "SNR reweighting does not work for non-VAR preserving schedules"
-            alpha = self.pathGenerator.schedule.alpha(t)
-            sigma = self.pathGenerator.schedule.sigma(t)
+            alpha = self.pathGenerator.alpha(t)
+            sigma = self.pathGenerator.sigma(t)
             snr = torch.pow(alpha, 2) / torch.pow(sigma, 2).clamp(min=1e-8)
             gamma = 5.0  # Hang et al.'s recommended default
             weight = torch.clamp(snr, max=gamma) / snr.clamp(min=1e-8)
@@ -379,8 +397,8 @@ class diffusionSampler(torch.nn.Module):
             # alpha/sigma depend only on the time steps which are known
             # upfront so we compute them in a single vectorized call
             times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
-            alphas = self.path.schedule.alpha(times)
-            sigmas = self.path.schedule.sigma(times)
+            alphas = self.path.alpha(times)
+            sigmas = self.path.sigma(times)
 
             xs = xt
             for i in range(nSteps):

@@ -635,7 +635,7 @@ class UNetResidualBlock(torch.nn.Module):
         # isn't for any reasonable c_norm - clamp down to c_in itself in
         # that case (degrades to per-channel/InstanceNorm-like behavior
         # only for that one layer; every other stage's width is large enough
-        self.norm1 = torch.nn.GroupNorm(c_norm, c_in, affine=False)
+        self.norm1 = torch.nn.GroupNorm(c_norm, c_in, affine=True)
         self.conv1 = torch.nn.Conv2d(c_in, c_out, kernelSize, padding='same')
         self.norm2 = torch.nn.GroupNorm(c_norm, c_out, affine=False)
         self.conv2 = torch.nn.Conv2d(c_out, c_out, kernelSize, padding='same')

@@ -47,15 +47,32 @@ class normalNoiseSchedule(noiseSchedule, abc.ABC):
         pass
 
 
+class reversedNoiseSchedule(normalNoiseSchedule):
+    def __init__(self, schedule: normalNoiseSchedule):
+        super(reversedNoiseSchedule, self).__init__()
+        self.schedule = schedule
+
+    def alpha(self, t: torch.Tensor) -> torch.Tensor:
+        return self.schedule.alpha(1. - t)
+
+    def dalpha(self, t: torch.Tensor) -> torch.Tensor:
+        return -self.schedule.dalpha(1. - t)
+
+    def sigma(self, t: torch.Tensor) -> torch.Tensor:
+        return self.schedule.sigma(1. - t)
+
+    def dsigma(self, t: torch.Tensor) -> torch.Tensor:
+        return -self.schedule.dsigma(1. - t)
+
+
 class conditionalPath(torch.nn.Module, abc.ABC):
     """
     A base class for sampling a path between noise and data given a time.
     Returns the necessary target (flow, score) based on the model.
     """
-    def __init__(self, schedule: normalNoiseSchedule):
+    def __init__(self, schedule: normalNoiseSchedule) -> None:
         super(conditionalPath, self).__init__()
         self.schedule = schedule
-        self.reverseSign = 1.
 
     @abc.abstractmethod
     def forward(self, xNoise, xData, t) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -85,45 +102,6 @@ class conditionalPath(torch.nn.Module, abc.ABC):
         assert t.dim() == 1 and t.shape[0] == x.shape[0]
         return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
-    def alpha(self, t: torch.Tensor) -> torch.Tensor:
-        return self.schedule.alpha(t)
-
-    def dalpha(self, t: torch.Tensor) -> torch.Tensor:
-        return self.schedule.dalpha(t)
-
-    def sigma(self, t: torch.Tensor) -> torch.Tensor:
-        return self.schedule.sigma(t)
-
-    def dsigma(self, t: torch.Tensor) -> torch.Tensor:
-        return self.schedule.dsigma(t)
-
-
-class reversedConditionalPath(conditionalPath):
-    """
-    Presents a wrapped conditionalPath under the opposite time convention
-    - t=0 becomes t=1 and vice versa - without touching the wrapped path's
-    own formulas. Used to adapt paths written in the standard diffusion
-    convention (t=0 data, t=1 noise - e.g. varPreservingConditionalPath and
-    its subclasses) to the flow matching convention and
-    continuousNormFlow.generate()/interpolate() assume (t=0 noise, t=1 data),
-    while leaving the wrapped path available in its native form for diffusion
-    -specific use (noise schedules, SNR weighting, etc.)that wants the
-    original convention.
-    """
-    def __init__(self, path: conditionalPath):
-        super(reversedConditionalPath, self).__init__(path.schedule)
-        self.path = path
-
-    def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        # t is unexpanded of dimension (B,) here - the wrapped path does its own _expand
-        xt, ut = self.path(xNoise, xData, 1. - t)
-        return xt, -ut
-
-    def dalpha(self, t: torch.Tensor) -> torch.Tensor:
-        return -self.schedule.dalpha(t)
-
-    def dsigma(self, t: torch.Tensor) -> torch.Tensor:
-        return -self.schedule.dsigma(t)
 
 #################################
 #         Flow Matching         #
@@ -181,8 +159,8 @@ class optimalTransportConditionalPath(conditionalPath):
         :return: tensor of size (B,...) xt and velocities
         """
         tx = self._expand(t, xNoise)
-        return (self.alpha(tx) * xData + self.sigma(tx) * xNoise,
-                self.dalpha(tx) * xData + self.dsigma(tx) * xNoise)
+        return (self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise,
+                self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise)
 
 
 class conditionalFlowMatcher(baseTorchModel):
@@ -277,11 +255,13 @@ class linearVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
 
 class varPreservingConditionalPath(conditionalPath):
     def __init__(self, schedule: varPreservingNoiseSchedule, target='score'):
-        super(varPreservingConditionalPath, self).__init__(schedule)
-
         assert target in ['velocity', 'score']
         self.target = target
-        self.reverseSign = -1.0 if target == 'velocity' else 1.0
+
+        if target == 'score':
+            super(varPreservingConditionalPath, self).__init__(schedule)
+        else:
+            super(varPreservingConditionalPath, self).__init__(reversedNoiseSchedule(schedule))
 
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         """
@@ -296,9 +276,9 @@ class varPreservingConditionalPath(conditionalPath):
         :return: tensor of size (B,...) xt and scores
         """
         tx = self._expand(t, xNoise)
-        xt = self.alpha(tx) * xData + self.sigma(tx) * xNoise
+        xt = self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise
         if self.target == 'velocity':
-            target = self.dalpha(tx) * xData + self.dsigma(tx) * xNoise
+            target = self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
         elif self.target == 'score':
             # the score is given by -xn/sigma(t), but we return -xn as
             # the regression target. this is to avoid the loss driven by

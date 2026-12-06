@@ -147,3 +147,43 @@ def test_denoiser_output_shape(path, batch):
     xt, _ = path(u, x0, torch.rand(B))
     logits = net(xt, None, None)
     assert logits.shape == (B, L, V)  # never predicts the mask token
+
+
+# ------------------------ schedule validity ------------------------
+
+from svipy.svi.diffusion import (
+    linearOTNoiseSchedule,
+    reversedNoiseSchedule,
+    linearVarPreservingNoiseSchedule,
+    trigonometricVarPreservingNoiseSchedule,
+)
+
+
+@pytest.mark.parametrize("schedule", [
+    linearNoiseSchedule(),
+    trigonometricNoiseSchedule(),
+    trigonometricVarPreservingNoiseSchedule(),   # cos(pi t / 2): 1 -> 0
+    reversedNoiseSchedule(linearOTNoiseSchedule(sigmaMin=0.)),  # 1 - t
+], ids=lambda s: type(s).__name__ + (f"({type(s.schedule).__name__})" if hasattr(s, "schedule") else ""))
+def test_valid_masking_schedules_accepted(schedule):
+    path = maskedDiscretePath(schedule, V)
+    assert path.checkNoiseSchedule()
+
+
+@pytest.mark.parametrize("schedule", [
+    linearOTNoiseSchedule(),               # alpha(0) = 0: runs backwards
+    linearVarPreservingNoiseSchedule(),    # alpha(1) ~ 0.0066: never fully masked
+], ids=lambda s: type(s).__name__)
+def test_invalid_masking_schedules_rejected(schedule):
+    with pytest.raises(AssertionError):
+        maskedDiscretePath(schedule, V)
+
+
+def test_non_monotone_schedule_rejected():
+    class bumpSchedule(linearNoiseSchedule):
+        # starts at 1, ends at 0, but rises in the middle
+        def alpha(self, t):
+            return (1. - t) + 0.3 * torch.sin(torch.pi * t) ** 2 * torch.sin(4 * torch.pi * t)
+
+    with pytest.raises(AssertionError):
+        maskedDiscretePath(bumpSchedule(), V)

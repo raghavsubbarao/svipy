@@ -57,7 +57,7 @@ from svipy.svi.diffusion import (
     noiseSchedule,
     normalNoiseSchedule,
     conditionalPath,
-    reversedConditionalPath,
+    reversedNoiseSchedule,
     optimalTransportNoiseSchedule,
     linearOTNoiseSchedule,
     optimalTransportConditionalPath,

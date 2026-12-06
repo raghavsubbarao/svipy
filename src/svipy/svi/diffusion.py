@@ -5,7 +5,7 @@ from typing import Tuple  # Optional, Iterable, Union, overload, Tuple, List
 import torch
 
 from svipy.model import baseTorchModel
-from svipy.svi.normflow import timeConditionedField
+from svipy.embed import timeConditionedField
 
 #################################
 #     Abstract base classes     #

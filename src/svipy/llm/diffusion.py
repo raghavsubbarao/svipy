@@ -1,7 +1,4 @@
-# import abc
-# import math
-from typing import List  # Tuple, Optional, Iterable, Union, overload, Tuple, List
-# import numpy as np
+from typing import List
 import torch
 
 from svipy.model import baseTorchModel

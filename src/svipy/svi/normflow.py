@@ -9,15 +9,8 @@ from torchdiffeq import odeint_adjoint, odeint
 
 from svipy.model import baseTorchModel
 from svipy.recurrent.attention import multiHeadAttentionTorchSDP
-from svipy.embed import (
-    timeEmbedding,
-    identityTimeEmbedding,
-    fourierTimeEmbedding,
-    filmTimeEmbedding,
-    adaGnTimeEmbedding,
-    scalarConditionedNetwork,
-    timeConditionedField,
-)
+from svipy.embed import (timeEmbedding, filmTimeEmbedding, adaGnTimeEmbedding,
+                         scalarConditionedNetwork, timeConditionedField)
 
 #################################
 #           Norm Flow           #
@@ -448,20 +441,20 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     filmDims() reports the per-layer widths a filmTimeEmbedding needs to
     produce to modulate every layer of this network.
     """
-    def __init__(self, hiddenDims: List[int], timeDim: int = 1,
+    def __init__(self, layerDims: List[int], timeDim: int = 1,
                  activation: Optional[torch.nn.Module] = None):
         super(scalarConditionedNetworkMLP, self).__init__()
 
         self.activation = activation if activation is not None else torch.nn.ELU()
 
         self.layers = torch.nn.ModuleList()
-        self.layers.append(torch.nn.Linear(hiddenDims[0] + timeDim, hiddenDims[1], bias=True))
-        for inDims, outDims in zip(hiddenDims[1:-1], hiddenDims[2:]):
+        self.layers.append(torch.nn.Linear(layerDims[0] + timeDim, layerDims[1], bias=True))
+        for inDims, outDims in zip(layerDims[1:-1], layerDims[2:]):
             self.layers.append(torch.nn.Linear(inDims, outDims, bias=True))
-        self.layers.append(torch.nn.Linear(hiddenDims[-1], hiddenDims[0], bias=True))
+        self.layers.append(torch.nn.Linear(layerDims[-1], layerDims[0], bias=True))
 
         self._timeDim = timeDim
-        self._filmDims = hiddenDims[1:]
+        self._filmDims = layerDims[1:]
 
     def filmDims(self) -> List[int]:
         # introspection to pass to Film if needed
@@ -760,6 +753,9 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     def filmDims(self) -> List[int]:
         return self._filmDims
 
+    def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
+        return isinstance(embedding, (filmTimeEmbedding, adaGnTimeEmbedding))
+
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []
 
@@ -828,6 +824,7 @@ class continuousNormFlow(normFlowModule):
     def __init__(self, dynamics: cnfDynamics, direction='generate',
                  odeMethod='rk4', odeOptions={'step_size': 0.05}):
         super(continuousNormFlow, self).__init__()
+        assert isinstance(dynamics, cnfDynamics), "dynamics must be a cnfDynamics object"
         self.dynamics = dynamics
         assert direction in ('normalize', 'generate')
         self.direction = direction

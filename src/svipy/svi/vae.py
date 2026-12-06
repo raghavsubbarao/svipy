@@ -102,15 +102,11 @@ class variationalAutoencoder(baseTorchModel):
         self.register_module('decoder_module', self.decoder.module)
 
         self.prior = prior
-        if prior is None:
-            pass
-        else:
+        if prior is not None:
             self.register_module('prior_module', self.prior.flow)
 
         self.posterior = posterior
-        if posterior is None:
-            pass
-        else:
+        if posterior is not None:
             self.register_module('posterior_module', self.posterior.flow)
 
         # beta = 1.0 for the original [Kingma,Welling 2013] version but can

@@ -64,11 +64,12 @@ class identityTimeEmbedding(timeEmbedding):
 
 
 class fourierTimeEmbedding(timeEmbedding):
-    def __init__(self, nFreqs: int):
+    def __init__(self, nDims: int):
         super().__init__()
-        assert nFreqs % 2 == 0
-        self.nFreqs = nFreqs
-        frequencies = torch.pow(10000.0, -2 * torch.arange(nFreqs // 2) / nFreqs)
+        assert nDims % 2 == 0
+        self.nDims = nDims
+        self.nFreqs = nDims // 2
+        frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
         self.register_buffer('frequencies', frequencies)
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
@@ -183,6 +184,10 @@ class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         pass
 
+    def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
+        # accept al time embeddings by default
+        return True
+
 
 class timeConditionedField(torch.nn.Module):
     """
@@ -208,6 +213,8 @@ class timeConditionedField(torch.nn.Module):
         super(timeConditionedField, self).__init__()
         self.network = network
         self.timeEmbedding = embedding if embedding else identityTimeEmbedding()
+        assert self.network.supportsEmbedding(self.timeEmbedding), \
+            f"{type(self.network)} does not support embedding {self.timeEmbedding}"
 
     def forward(self, z: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         tEmbed = self.timeEmbedding(t)

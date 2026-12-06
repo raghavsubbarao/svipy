@@ -440,13 +440,6 @@ class inverseAutoRegressiveFlow(normFlowModule):
 #################################
 #              CNF              #
 #################################
-# time embedding classes (timeEmbedding, identityTimeEmbedding,
-# fourierTimeEmbedding, filmTimeEmbedding, adaGnTimeEmbedding), the
-# scalarConditionedNetwork base class and timeConditionedField now live in
-# svipy.embed - imported above. Specific architectures (MLP/CNN/UNet/...)
-# stay here, alongside cnfDynamics (a timeConditionedField subclass adding
-# CNF-specific stochastic trace estimation) and continuousNormFlow itself.
-
 class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     """
     A plain MLP. timeDim is the extra input width the first layer needs for

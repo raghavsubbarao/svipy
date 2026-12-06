@@ -1,6 +1,7 @@
 from typing import List, Optional
 import torch
 
+from svipy import identityTimeEmbedding
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
                          positionEmbedding, learnablePositionEmbedding)
@@ -86,7 +87,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
         if isinstance(self.positionEmbed, learnablePositionEmbedding):
-            assert contextLength <= self.positionEmbed.embedding.num_embeddings
+            assert self.positionEmbed.maxLength() is None or self.positionEmbed.maxLength() <= contextLength
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
@@ -100,6 +101,9 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         pass
+
+    def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
+        return isinstance(embedding, identityTimeEmbedding)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
         _, seqLen = input.shape

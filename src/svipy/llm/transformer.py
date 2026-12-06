@@ -39,6 +39,7 @@ class transformerBlock(torch.nn.Module):
 
         return y
 
+
 class filmTransformerBlock(torch.nn.Module):
 
     def __init__(self, embedDim, contextLength, nHeads,

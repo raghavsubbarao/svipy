@@ -263,13 +263,17 @@ class positionEmbedding(torch.nn.Module, abc.ABC):
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
         pass
 
+    def maxLength(self) -> int | None:
+        return None
+
+
 class zeroPositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int):
         super(zeroPositionEmbedding, self).__init__(nDims)
 
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
-        assert positions.dim() == 1
-        return torch.zeros((positions.shape[0], self.nDims))
+        return torch.zeros((), device=positions.device)
+
 
 class learnablePositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int, length: int):
@@ -279,6 +283,9 @@ class learnablePositionEmbedding(positionEmbedding):
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
         assert torch.max(positions) < self.embedding.num_embeddings
         return self.embedding(positions)
+
+    def maxLength(self) -> int:
+        return self.embedding.num_embeddings
 
 
 class sinusoidalPositionEmbedding(positionEmbedding):

@@ -15,6 +15,8 @@ from svipy.embed import (
     fourierTimeEmbedding,
     filmTimeEmbedding,
     adaGnTimeEmbedding,
+    scalarConditionedNetwork,
+    timeConditionedField,
 )
 
 #################################
@@ -438,27 +440,12 @@ class inverseAutoRegressiveFlow(normFlowModule):
 #################################
 #              CNF              #
 #################################
-class scalarConditionedNetwork(torch.nn.Module, abc.ABC):
-    """
-    Consumes a state tensor z (B x ...) together with an already-computed,
-    batch-aligned time embedding tEmbed and produces an output of the same
-    shape as z. Owns all architecture-specific knowledge — MLP vs conv,
-    how many layers/blocks — while the *embedding* owns how tEmbed combines
-    with each layer (concatenation, FiLM, ...), since that logic  depends on
-    the embedding, not the network.
-    """
-    @abc.abstractmethod
-    def filmDims(self) -> List[int]:
-        """
-        Output width of every FiLM-able layer, in order - what a paired
-        filmTimeEmbedding needs to produce one (gamma, beta) pair per entry.
-        """
-        pass
-
-    @abc.abstractmethod
-    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
-        pass
-
+# time embedding classes (timeEmbedding, identityTimeEmbedding,
+# fourierTimeEmbedding, filmTimeEmbedding, adaGnTimeEmbedding), the
+# scalarConditionedNetwork base class and timeConditionedField now live in
+# svipy.embed - imported above. Specific architectures (MLP/CNN/UNet/...)
+# stay here, alongside cnfDynamics (a timeConditionedField subclass adding
+# CNF-specific stochastic trace estimation) and continuousNormFlow itself.
 
 class scalarConditionedNetworkMLP(scalarConditionedNetwork):
     """
@@ -823,40 +810,16 @@ def rademacherProbe(z: torch.Tensor) -> torch.Tensor:
     return torch.randint(0, 2, z.shape, device=z.device, dtype=z.dtype) * 2 - 1
 
 
-class timeConditionedField(torch.nn.Module):
+class cnfDynamics(timeConditionedField):
     """
-    Pairs a time embedding with a scalarConditionedNetwork that consumes z and
-    the embedded time together. Owns exactly the time-handling logic that's
-    independent of the network's architecture — looking up (or passing
-    through) the time embedding, and broadcasting a single shared t (as used
-    by a continuousNormFlow's ODE solver, where every row of the batch is at
-    the same integration time) across the batch as required. Everything about
-    how z and the embedded time actually combine — concatenation, FiLM,
-    convolutional broadcasting, etc. — is the injected network's
-    responsibility, letting the same field/hutchinsonTrace/CNF machinery work
-    with any network architecture.
-
-    This class can be used for the dynamics of a continuous norm flow or as
-    the network that generates the regression target for flow matching and
-    score matching.
+    timeConditionedField plus stochastic trace estimation (Hutchinson's
+    estimator) for continuousNormFlow's ODE integration. This is CNF-specific
+    machinery, not a time-embedding concern, so it stays here rather than in
+    svipy.embed alongside timeConditionedField itself.
     """
     def __init__(self, network: scalarConditionedNetwork, embedding=None, probeSampler=None):
-        super(timeConditionedField, self).__init__()
-        self.network = network
-        self.timeEmbedding = embedding if embedding else identityTimeEmbedding()
+        super(cnfDynamics, self).__init__(network, embedding)
         self.probeSampler = probeSampler if probeSampler is not None else gaussianProbe
-
-    def forward(self, z: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        tEmbed = self.timeEmbedding(t)
-        if isinstance(tEmbed, torch.Tensor) and tEmbed.shape[0] == 1:
-            # For CFM and diffusion, t will now be of dimension B x ...
-            # For CNFs, t is constant across the batch and is of shape 1x1.
-            # This needs to be broadcast across the batch so expand if
-            # necessary! (FiLM embeddings are unbatched per-layer vectors
-            # that already broadcast correctly against z without this.)
-            tEmbed = tEmbed.expand(z.shape[0], -1)
-
-        return self.network(z, tEmbed, self.timeEmbedding)
 
     def hutchinsonTrace(self, z: torch.Tensor, t: torch.Tensor, f: torch.Tensor = None):
         eps = self.probeSampler(z)
@@ -869,7 +832,7 @@ class timeConditionedField(torch.nn.Module):
 
 
 class continuousNormFlow(normFlowModule):
-    def __init__(self, dynamics: timeConditionedField, direction='generate',
+    def __init__(self, dynamics: cnfDynamics, direction='generate',
                  odeMethod='rk4', odeOptions={'step_size': 0.05}):
         super(continuousNormFlow, self).__init__()
         self.dynamics = dynamics

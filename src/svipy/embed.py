@@ -158,7 +158,40 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
         return (1 + gamma) * out + beta
 
 
-class transformerPositionEmbedding(timeEmbedding):
+class positionEmbedding(torch.nn.Module, abc.ABC):
+    """
+    Abstract base class for time embeddings. This class contains the
+    logic for converting a scalar time input into the appropriate
+    parameters/tensors to pass into a scalar conditioned network
+
+    The logic of how these parameters are passed on to the network
+    is encoded in the combine function.
+    """
+    @abc.abstractmethod
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
+        """
+        :param input: the input tensor
+        :param tEmbed: the time embedding tensor
+        :param layer: the layer to apply
+        :param i: index of the time embeddings to apply.
+                  generally corresponds to the layer
+        :return:
+        """
+        pass
+
+    @staticmethod
+    def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        """
+        t: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
+            Pads trailing singleton dims and expands so it broadcasts against a
+            spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
+        """
+        if target.dim() > 2:
+            t = t.view(*t.shape, *([1] * (target.dim() - 2))).expand(-1, -1, *target.shape[2:])
+        return t
+
+
+class transformerPositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int, nLength: int):
         super().__init__()
         self.embed = torch.nn.Embedding(nLength, nDims)

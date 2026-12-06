@@ -59,6 +59,10 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
         """
         pass
 
+    @abc.abstractmethod
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        pass
+
     @staticmethod
     def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
@@ -71,9 +75,12 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
         return t
 
 
-class zeroTimeEmbedding(timeEmbedding):
+class nullTimeEmbedding(timeEmbedding):
     def __init__(self):
-        super(zeroTimeEmbedding, self).__init__()
+        super(nullTimeEmbedding, self).__init__()
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        return t.reshape(-1, 1)   # (B, dim)
 
     def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
         return layer(input)
@@ -275,9 +282,9 @@ class positionEmbedding(torch.nn.Module, abc.ABC):
         return None
 
 
-class zeroPositionEmbedding(positionEmbedding):
+class nullPositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int):
-        super(zeroPositionEmbedding, self).__init__(nDims)
+        super(nullPositionEmbedding, self).__init__(nDims)
 
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
         return torch.zeros((), device=positions.device)

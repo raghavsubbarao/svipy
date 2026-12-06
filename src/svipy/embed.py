@@ -245,6 +245,13 @@ class positionEmbedding(torch.nn.Module, abc.ABC):
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
         pass
 
+class zeroPositionEmbedding(positionEmbedding):
+    def __init__(self, nDims: int):
+        super(zeroPositionEmbedding, self).__init__(nDims)
+
+    def forward(self, positions: torch.Tensor) -> torch.Tensor:
+        assert positions.dim() == 1
+        return torch.zeros((positions.shape[0], self.nDims))
 
 class learnablePositionEmbedding(positionEmbedding):
     def __init__(self, nDims: int, length: int):

@@ -1,8 +1,9 @@
-from typing import List
+from typing import List, Optional
 import torch
 
 from svipy.model import baseTorchModel
-from svipy.embed import timeEmbedding, scalarConditionedNetwork, timeConditionedField
+from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
+                         positionEmbedding, learnablePositionEmbedding)
 from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
@@ -79,10 +80,14 @@ class maskedDiscretePath(torch.nn.Module):
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
                  nLayers: int, dropout: float = 0., bias:bool=False, isCausal: bool=False,
-                 ):
+                 positionEmbed: Optional[positionEmbedding] = None):
         super(scalarConditionedDiffusionTransformer, self).__init__()
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
-        self.positionEmbed = torch.nn.Embedding(contextLength, embedDim)
+        self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
+        assert self.positionEmbed.nDims == embedDim
+        if isinstance(self.positionEmbed, learnablePositionEmbedding):
+            assert contextLength <= self.positionEmbed.embedding.num_embeddings
+
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
         # transformer blocks

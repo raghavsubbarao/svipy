@@ -3,9 +3,10 @@ import torch
 
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
-                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding)
+                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, filmTimeEmbedding)
+from svipy.recurrent.attention import multiHeadAttentionTorchSDP
 from svipy.svi.diffusion import noiseSchedule
-from svipy.llm.transformer import transformerBlock
+# from svipy.llm.transformer import transformerBlock
 
 class linearNoiseSchedule(noiseSchedule):
     def __init__(self):
@@ -77,11 +78,76 @@ class maskedDiscretePath(torch.nn.Module):
         return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
 
+
+class diffTransformerBlock(torch.nn.Module):
+
+    def __init__(self, embedDim, contextLength, nHeads,
+                 dropout: float=0., bias: bool=False, isCausal: bool=False):
+        super(diffTransformerBlock, self).__init__()
+        self.mha = multiHeadAttentionTorchSDP(n_in=embedDim, n_out=embedDim,
+                                              nHeads=nHeads, contextLength=contextLength,
+                                              dropout=dropout, bias=bias, isCausal=isCausal)
+
+        # feed forward
+        self.mlp = torch.nn.Sequential(torch.nn.Linear(embedDim, 4 * embedDim),
+                                       torch.nn.GELU(),
+                                       torch.nn.Linear(4 * embedDim, embedDim))
+
+        self.norm1 = torch.nn.LayerNorm(embedDim)
+        self.norm2 = torch.nn.LayerNorm(embedDim)
+        self.dropout = None
+        if dropout > 0.:
+            self.dropout = torch.nn.Dropout(dropout)
+
+    def forward(self, input: torch.Tensor, tEmbed: Optional[torch.Tensor] = None,
+                embedding: Optional[timeEmbedding] = None, i: Optional[int] = 0) -> torch.Tensor:
+        shortcut = input  # skip connection
+        y = self.mha(self.norm1(input))  # b x nTokens x embedDim
+        if self.dropout:
+            y = self.dropout(y)  # b x nTokens x embedDim
+        y = y + shortcut  # Add the skip connection
+
+        shortcut = y  # skip connection
+        y = self.mlp(self.norm2(y))  # b x nTokens x embedDim
+        if self.dropout:
+            y = self.dropout(y)  # b x nTokens x embedDim
+        y = y + shortcut     # Add the skip connection
+
+        return y
+
+
+class filmTransformerBlock(diffTransformerBlock):
+
+    def __init__(self, embedDim, contextLength, nHeads,
+                 dropout: float = 0., bias: bool = False, isCausal: bool = False):
+        super(filmTransformerBlock, self).__init__(embedDim, contextLength, nHeads, dropout, bias, isCausal)
+
+        # layer norms are now pure normalization by mean and average
+        # scale and short handled by FiLM/Ada
+        self.norm1 = torch.nn.LayerNorm(embedDim, elementwise_affine=False)
+        self.norm2 = torch.nn.LayerNorm(embedDim, elementwise_affine=False)
+
+    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding, i: int) -> torch.Tensor:
+        shortcut = input  # skip connection
+        y = self.mha(embedding.combine(input, tEmbed, self.norm1, i)) # b x nTokens x embedDim
+        if self.dropout:
+            y = self.dropout(y)  # dropout: b x nTokens x embedDim
+        y = y + shortcut  # Add the skip connection
+
+        shortcut = y  # skip connection
+        y = self.mlp(embedding.combine(y, tEmbed, self.norm2, i + 1))  # b x nTokens x embedDim
+        if self.dropout:
+            y = self.dropout(y)  # dropout: b x nTokens x embedDim
+        y = y + shortcut  # Add the skip connection
+
+        return y
+
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
-                 nLayers: int, dropout: float = 0., bias:bool=False, isCausal: bool=False,
+                 nLayers: int, dropout: float = 0., bias:bool=False, filmConditioned: bool = False,
                  positionEmbed: Optional[positionEmbedding] = None):
         super(scalarConditionedDiffusionTransformer, self).__init__()
+        self.embedDim, self.nLayers = embedDim, nLayers
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
         self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
@@ -90,18 +156,30 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
         # transformer blocks
-        self.blocks = torch.nn.Sequential(*[transformerBlock(embedDim, contextLength,
-                                                             nHeads, dropout, bias, isCausal)
-                                            for _ in range(nLayers)])
+        self.filmConditioned = filmConditioned
+        if filmConditioned:
+            self.blocks = torch.nn.Sequential(*[filmTransformerBlock(embedDim, contextLength,
+                                                                     nHeads, dropout, bias, isCausal=False)
+                                                for _ in range(nLayers)])
+        else:
+            self.blocks = torch.nn.Sequential(*[diffTransformerBlock(embedDim, contextLength,
+                                                                     nHeads, dropout, bias, isCausal=False)
+                                                for _ in range(nLayers)])
 
         self.norm = torch.nn.LayerNorm(embedDim)
         self.ffOut = torch.nn.Linear(embedDim, vocabSize, bias=False)
 
     def filmDims(self) -> List[int]:
-        pass
+        if self.filmConditioned:
+            return [self.embedDim] * (2 * self.nLayers)
+        else:
+            return [self.embedDim] * (0)
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
-        return isinstance(embedding, nullTimeEmbedding)
+        if self.filmConditioned:
+            return isinstance(embedding, filmTimeEmbedding)
+        else:
+            return isinstance(embedding, nullTimeEmbedding)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
         _, seqLen = input.shape

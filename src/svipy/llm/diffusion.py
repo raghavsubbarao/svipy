@@ -36,6 +36,15 @@ class maskedDiscretePath(torch.nn.Module):
         self.nTokens = vocabSize + 1
         self.tEps = tEps
 
+    def checkNoiseSchedule(self) -> bool:
+        # alpha(0) == 1
+        assert self.schedule.alpha(torch.zeros((1, 1))) == torch.ones((1, 1))
+
+        # alpha(1) ~ 0
+        assert self.schedule.alpha(torch.ones((1, 1))) <= 1.0e-6
+
+        # alpha non-incrasing
+
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor, protect=None):
         tx = self._expand(t, xNoise)
         xt = torch.where(xNoise < self.schedule.alpha(tx), xData, self.maskIndex)

@@ -158,6 +158,23 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
         return (1 + gamma) * out + beta
 
 
+class transformerPositionEmbedding(timeEmbedding):
+    def __init__(self, nDims: int, nLength: int):
+        super().__init__()
+        self.embed = torch.nn.Embedding(nLength, nDims)
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        return self.embed(t).reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
+
+    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int) -> torch.Tensor:
+        if i == 0:
+            # only the first layer takes the time as an input
+            tEmbed = self._expandToMatch(tEmbed, input)
+            return layer(torch.cat([input, tEmbed], dim=dim))
+        else:
+            return layer(input)
+
+
 #################################
 #   Networks and Time Fields    #
 #################################

@@ -71,6 +71,14 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
         return t
 
 
+class zeroTimeEmbedding(timeEmbedding):
+    def __init__(self):
+        super(zeroTimeEmbedding, self).__init__()
+
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
+        return layer(input)
+
+
 class identityTimeEmbedding(timeEmbedding):
     def __init__(self):
         super(identityTimeEmbedding, self).__init__()

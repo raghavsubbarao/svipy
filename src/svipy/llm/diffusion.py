@@ -1,10 +1,9 @@
 from typing import List, Optional
 import torch
 
-from svipy import identityTimeEmbedding
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
-                         positionEmbedding, learnablePositionEmbedding)
+                         positionEmbedding, learnablePositionEmbedding, zeroTimeEmbedding)
 from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
@@ -86,8 +85,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
         self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
-        if isinstance(self.positionEmbed, learnablePositionEmbedding):
-            assert self.positionEmbed.maxLength() is None or self.positionEmbed.maxLength() <= contextLength
+        assert self.positionEmbed.maxLength() is None or contextLength <= self.positionEmbed.maxLength()
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
@@ -103,7 +101,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         pass
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
-        return isinstance(embedding, identityTimeEmbedding)
+        return isinstance(embedding, zeroTimeEmbedding)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
         _, seqLen = input.shape

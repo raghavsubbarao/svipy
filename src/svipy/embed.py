@@ -34,7 +34,7 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
     @staticmethod
     def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """
-        v: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
+        t: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
             Pads trailing singleton dims and expands so it broadcasts against a
             spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
         """
@@ -97,27 +97,28 @@ class filmTimeEmbedding(timeEmbedding):
     of parameters with dimensions corresponding to the hidden
     dimensions of each layer.
     """
-    def __init__(self, nFreqs: int, dims: List[int],
+    def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
         # dims: the output width of every FiLM-able layer, in order -
         #       i.e. exactly network.filmDims() for whichever network
         #       this pairs. One (gamma, beta) pair gets produced per entry
         super().__init__()
-        assert nFreqs % 2 == 0
-        self.nFreqs = nFreqs
+        assert nDims % 2 == 0
+        self.nDims = nDims
+        self.nFreqs = nDims // 2
         self.dims = dims
 
-        frequencies = torch.pow(10000.0, -2 * torch.arange(nFreqs // 2) / nFreqs)
+        frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
         self.register_buffer('frequencies', frequencies)
 
         self.activation = activation if activation is not None else torch.nn.SiLU()
 
         if hiddenDims is None:
             self.net = torch.nn.ModuleList()
-            self.out = torch.nn.Linear(nFreqs, 2 * sum(self.dims))
+            self.out = torch.nn.Linear(self.nDims, 2 * sum(self.dims))
         else:
-            dims = [nFreqs] + hiddenDims
+            dims = [self.nDims] + hiddenDims
             self.net = torch.nn.ModuleList([torch.nn.Linear(d_in, d_out)
                                             for d_in, d_out in zip(dims[:-1], dims[1:])])
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
@@ -143,10 +144,10 @@ class filmTimeEmbedding(timeEmbedding):
 
 
 class adaGnTimeEmbedding(filmTimeEmbedding):
-    def __init__(self, nFreqs: int, dims: List[int],
+    def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None):
-        super(adaGnTimeEmbedding, self).__init__(nFreqs, dims,
+        super(adaGnTimeEmbedding, self).__init__(nDims, dims,
                                                  hiddenDims, activation)
 
     def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int):

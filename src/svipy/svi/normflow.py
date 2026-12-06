@@ -458,8 +458,8 @@ class scalarConditionedNetworkMLP(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         # introspection to pass to Film if needed
-        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
+        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with timeDim=0 "
+                                   f"(FiLM never concatenates); this one was built with timeDim={self._timeDim}")
         return self._filmDims
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
@@ -499,7 +499,7 @@ class scalarConditionedNetworkCNN(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with timeDim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
+                                   f"(FiLM never concatenates); this one was built with timeDim={self._timeDim}")
         return self._filmDims
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
@@ -519,7 +519,7 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
     stage maps back to inDims, undoing the first downsampling stage exactly,
     so there's no separate final projection layer.
 
-    Meant to pair with filmTimeEmbedding (t_dim=0) - FiLM is applied to
+    Meant to pair with filmTimeEmbedding (timeDim=0) - FiLM is applied to
     every conv's output (every down stage, the bottleneck, every up stage),
     matching how real diffusion U-Nets inject time at every resolution.
 
@@ -589,8 +589,8 @@ class scalarConditionedNetworkUNet(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         # introspection to pass to Film if needed
-        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with t_dim=0 "
-                                   f"(FiLM never concatenates); this one was built with t_dim={self._timeDim}")
+        assert self._timeDim == 0, (f"filmDims() is only meaningful for a network built with timeDim=0 "
+                                   f"(FiLM never concatenates); this one was built with timeDim={self._timeDim}")
         return self._filmDims
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
@@ -631,7 +631,7 @@ class UNetResidualBlock(torch.nn.Module):
         super(UNetResidualBlock, self).__init__()
         self.c_norm = c_norm
         # GroupNorm needs num_channels divisible by num_groups, which the
-        # first down stage's c_in (inDims+t_dim, e.g. 3 for RGB) generally
+        # first down stage's c_in (inDims+timeDim, e.g. 3 for RGB) generally
         # isn't for any reasonable c_norm - clamp down to c_in itself in
         # that case (degrades to per-channel/InstanceNorm-like behavior
         # only for that one layer; every other stage's width is large enough
@@ -686,7 +686,7 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     GroupNorm+activation+zero-initialized conv projects back from
     channels[0] to inDims.
 
-    Meant to pair with filmTimeEmbedding (t_dim=0) - FiLM is applied to
+    Meant to pair with filmTimeEmbedding (timeDim=0) - FiLM is applied to
     every residual block's second GroupNorm (AdaGN), matching how real
     diffusion U-Nets inject time.
 

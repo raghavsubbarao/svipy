@@ -2,8 +2,8 @@ from typing import List
 import torch
 
 from svipy.model import baseTorchModel
-from svipy.svi.normflow import timeEmbedding, scalarConditionedNetwork, timeConditionedField
-from svipy.svi.diffusion import noiseSchedule  #, conditionalPath
+from svipy.embed import timeEmbedding, scalarConditionedNetwork, timeConditionedField
+from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
 class linearNoiseSchedule(noiseSchedule):

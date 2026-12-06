@@ -3,7 +3,7 @@ import torch
 
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
-                         positionEmbedding, learnablePositionEmbedding, zeroTimeEmbedding)
+                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding)
 from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
@@ -101,7 +101,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         pass
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
-        return isinstance(embedding, zeroTimeEmbedding)
+        return isinstance(embedding, nullTimeEmbedding)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
         _, seqLen = input.shape

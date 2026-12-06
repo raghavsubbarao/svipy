@@ -12,7 +12,7 @@ import math
 import pytest
 import torch
 
-from svipy.svi.normflow import timeConditionedField
+from svipy.embed import timeConditionedField, zeroTimeEmbedding
 from svipy.llm.diffusion import (
     maskedDiscretePath,
     linearNoiseSchedule,
@@ -42,7 +42,7 @@ def makeModel(schedule, uniform=False):
     if uniform:
         with torch.no_grad():
             net.ffOut.weight.zero_()  # all logits zero => uniform predictions
-    return maskedDiffusionLM(path, timeConditionedField(net))
+    return maskedDiffusionLM(path, timeConditionedField(net, zeroTimeEmbedding()))
 
 
 @pytest.fixture

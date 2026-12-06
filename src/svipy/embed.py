@@ -45,7 +45,7 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
 
 class identityTimeEmbedding(timeEmbedding):
     def __init__(self):
-        super().__init__()
+        super(identityTimeEmbedding, self).__init__()
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
@@ -158,56 +158,6 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
         return (1 + gamma) * out + beta
 
 
-class positionEmbedding(torch.nn.Module, abc.ABC):
-    """
-    Abstract base class for time embeddings. This class contains the
-    logic for converting a scalar time input into the appropriate
-    parameters/tensors to pass into a scalar conditioned network
-
-    The logic of how these parameters are passed on to the network
-    is encoded in the combine function.
-    """
-    @abc.abstractmethod
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
-        """
-        :param input: the input tensor
-        :param tEmbed: the time embedding tensor
-        :param layer: the layer to apply
-        :param i: index of the time embeddings to apply.
-                  generally corresponds to the layer
-        :return:
-        """
-        pass
-
-    @staticmethod
-    def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """
-        t: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
-            Pads trailing singleton dims and expands so it broadcasts against a
-            spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
-        """
-        if target.dim() > 2:
-            t = t.view(*t.shape, *([1] * (target.dim() - 2))).expand(-1, -1, *target.shape[2:])
-        return t
-
-
-class transformerPositionEmbedding(positionEmbedding):
-    def __init__(self, nDims: int, nLength: int):
-        super().__init__()
-        self.embed = torch.nn.Embedding(nLength, nDims)
-
-    def forward(self, t: torch.Tensor) -> torch.Tensor:
-        return self.embed(t).reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
-
-    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int) -> torch.Tensor:
-        if i == 0:
-            # only the first layer takes the time as an input
-            tEmbed = self._expandToMatch(tEmbed, input)
-            return layer(torch.cat([input, tEmbed], dim=dim))
-        else:
-            return layer(input)
-
-
 #################################
 #   Networks and Time Fields    #
 #################################
@@ -278,3 +228,43 @@ class timeConditionedField(torch.nn.Module):
             tEmbed = tEmbed.expand(z.shape[0], -1)
 
         return self.network(z, tEmbed, self.timeEmbedding)
+
+
+#################################
+#      Position Embedding       #
+#################################
+class positionEmbedding(torch.nn.Module, abc.ABC):
+    """
+    Abstract base class for position embeddings.
+    """
+    def __init__(self):
+        super(positionEmbedding, self).__init__()
+
+    @abc.abstractmethod
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        pass
+
+
+class learnablePositionEmbedding(positionEmbedding):
+    def __init__(self, length: int, dims: int):
+        super(learnablePositionEmbedding, self).__init__()
+        self.embedding = torch.nn.Embedding(length, dims)
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        assert torch.max(t) < self.embedding.num_embeddings
+        return self.embedding(t)   # (B, dim)
+
+
+class sinusidalPositionEmbedding(positionEmbedding):
+    def __init__(self, nDims: int):
+        super().__init__()
+        assert nDims % 2 == 0
+        self.nDims = nDims
+        self.nFreqs = nDims // 2
+        frequencies = torch.pow(10000.0, -2 * torch.arange(self.nFreqs) / self.nDims)
+        self.register_buffer('frequencies', frequencies)
+
+    def forward(self, t: torch.Tensor) -> torch.Tensor:
+        t = t.reshape(-1, 1)  # (B, 1) or (1, 1) for a scalar/shared t
+        angles = t * self.frequencies  # (B, dim//2,)
+        return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)   # (B, dim)

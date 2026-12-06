@@ -2,7 +2,7 @@ from typing import List
 import torch
 
 from svipy.model import baseTorchModel
-from svipy.embed import timeEmbedding, scalarConditionedNetwork, timeConditionedField, transformerPositionEmbedding
+from svipy.embed import timeEmbedding, scalarConditionedNetwork, timeConditionedField
 from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
@@ -94,9 +94,6 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
 
     def filmDims(self) -> List[int]:
         pass
-
-    def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
-        return isinstance(embedding, transformerPositionEmbedding)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
         _, seqLen = input.shape

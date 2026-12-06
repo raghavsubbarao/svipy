@@ -254,7 +254,7 @@ class linearVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
 
 
 class varPreservingConditionalPath(conditionalPath):
-    def __init__(self, schedule: varPreservingNoiseSchedule, target='score'):
+    def __init__(self, schedule: normalNoiseSchedule, target='score'):
         super(varPreservingConditionalPath, self).__init__(schedule)
         assert target in ['velocity', 'score']
         self.target = target
@@ -267,7 +267,7 @@ class varPreservingConditionalPath(conditionalPath):
                  convention, matching alpha/dalpha/sigma/dsigma and the papers
                  they're taken from. This is the OPPOSITE of linearConditionalPath
                  (and of conditionalFlowMatcher/continuousNormFlow, which assume
-                 t=0 is noise, t=1 is data) - use reversedNoiseSchedules when using this
+                 t=0 is noise, t=1 is data) - use reversedNoiseSchedule when using this
                  for flow matching.
         :return: tensor of size (B,...) xt and scores
         """

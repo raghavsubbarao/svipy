@@ -4,9 +4,8 @@ import torch
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
                          positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, adaGnTimeEmbedding)
-from svipy.recurrent.attention import multiHeadAttentionTorchSDP
 from svipy.svi.diffusion import noiseSchedule
-# from svipy.llm.transformer import transformerBlock
+from svipy.llm.transformer import transformerBlock
 
 class linearNoiseSchedule(noiseSchedule):
     def __init__(self):
@@ -79,68 +78,54 @@ class maskedDiscretePath(torch.nn.Module):
 
 
 
-class diffTransformerBlock(torch.nn.Module):
+class diffTransformerBlock(transformerBlock):
+    """
+    transformerBlock with the call signature a diffusion denoiser needs:
+    forward(input, tEmbed, embedding, i). The LLM transformerBlock is reused
+    unchanged (same parameters, same state_dict keys); this class only adds
+    the conditioning signature and a single override point, _norm, which is
+    the only place time-conditioned subclasses differ.
 
-    def __init__(self, embedDim, contextLength, nHeads,
-                 dropout: float=0., bias: bool=False, isCausal: bool=False):
-        super(diffTransformerBlock, self).__init__()
-        self.mha = multiHeadAttentionTorchSDP(n_in=embedDim, n_out=embedDim,
-                                              nHeads=nHeads, contextLength=contextLength,
-                                              dropout=dropout, bias=bias, isCausal=isCausal)
+    nFilmLayers: how many FiLM (gamma, beta) slots one block consumes, so the
+    denoiser can size filmDims() and advance the slot index i without
+    hard-coding it.
+    """
+    nFilmLayers = 0
 
-        # feed forward
-        self.mlp = torch.nn.Sequential(torch.nn.Linear(embedDim, 4 * embedDim),
-                                       torch.nn.GELU(),
-                                       torch.nn.Linear(4 * embedDim, embedDim))
+    def _norm(self, x: torch.Tensor, k: int, tEmbed, embedding: Optional[timeEmbedding], i: int) -> torch.Tensor:
+        """apply the k-th (0: pre-attention, 1: pre-MLP) layer norm"""
+        return (self.norm1, self.norm2)[k](x)
 
-        self.norm1 = torch.nn.LayerNorm(embedDim)
-        self.norm2 = torch.nn.LayerNorm(embedDim)
-        self.dropout = None
-        if dropout > 0.:
-            self.dropout = torch.nn.Dropout(dropout)
+    def _drop(self, y: torch.Tensor) -> torch.Tensor:
+        return self.dropout(y) if self.dropout else y
 
     def forward(self, input: torch.Tensor, tEmbed: Optional[torch.Tensor] = None,
-                embedding: Optional[timeEmbedding] = None, i: Optional[int] = 0) -> torch.Tensor:
-        shortcut = input  # skip connection
-        y = self.mha(self.norm1(input))  # b x nTokens x embedDim
-        if self.dropout:
-            y = self.dropout(y)  # b x nTokens x embedDim
-        y = y + shortcut  # Add the skip connection
-
-        shortcut = y  # skip connection
-        y = self.mlp(self.norm2(y))  # b x nTokens x embedDim
-        if self.dropout:
-            y = self.dropout(y)  # b x nTokens x embedDim
-        y = y + shortcut     # Add the skip connection
-
-        return y
+                embedding: Optional[timeEmbedding] = None, i: int = 0) -> torch.Tensor:
+        # pre-norm residual block: b x nTokens x embedDim throughout
+        y = input + self._drop(self.mha(self._norm(input, 0, tEmbed, embedding, i)))
+        return y + self._drop(self.mlp(self._norm(y, 1, tEmbed, embedding, i)))
 
 
 class filmTransformerBlock(diffTransformerBlock):
+    """
+    adaLN block: both layer norms lose their own affine and are modulated by
+    the time embedding instead, using FiLM slots i (attention) and i + 1 (MLP).
+    """
+    nFilmLayers = 2
 
     def __init__(self, embedDim, contextLength, nHeads,
                  dropout: float = 0., bias: bool = False, isCausal: bool = False):
         super(filmTransformerBlock, self).__init__(embedDim, contextLength, nHeads, dropout, bias, isCausal)
 
-        # layer norms are now pure normalization by mean and average
-        # scale and short handled by FiLM/Ada
+        # layer norms are now pure normalization (zero mean, unit variance);
+        # scale and shift come from the time embedding
         self.norm1 = torch.nn.LayerNorm(embedDim, elementwise_affine=False)
         self.norm2 = torch.nn.LayerNorm(embedDim, elementwise_affine=False)
 
-    def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding, i: int) -> torch.Tensor:
-        shortcut = input  # skip connection
-        y = self.mha(embedding.combine(input, tEmbed, self.norm1, i)) # b x nTokens x embedDim
-        if self.dropout:
-            y = self.dropout(y)  # dropout: b x nTokens x embedDim
-        y = y + shortcut  # Add the skip connection
+    def _norm(self, x: torch.Tensor, k: int, tEmbed, embedding: timeEmbedding, i: int) -> torch.Tensor:
+        # tokens are channels-last (B, L, E): gamma/beta broadcast over L
+        return embedding.combine(x, tEmbed, (self.norm1, self.norm2)[k], i + k, featureDim=-1)
 
-        shortcut = y  # skip connection
-        y = self.mlp(embedding.combine(y, tEmbed, self.norm2, i + 1))  # b x nTokens x embedDim
-        if self.dropout:
-            y = self.dropout(y)  # dropout: b x nTokens x embedDim
-        y = y + shortcut  # Add the skip connection
-
-        return y
 
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
@@ -155,25 +140,22 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
-        # transformer blocks
+        # transformer blocks - bidirectional, since the denoiser sees the
+        # whole (partially masked) sequence at once
         self.filmConditioned = filmConditioned
-        if filmConditioned:
-            self.blocks = torch.nn.Sequential(*[filmTransformerBlock(embedDim, contextLength,
-                                                                     nHeads, dropout, bias, isCausal=False)
-                                                for _ in range(nLayers)])
-        else:
-            self.blocks = torch.nn.Sequential(*[diffTransformerBlock(embedDim, contextLength,
-                                                                     nHeads, dropout, bias, isCausal=False)
-                                                for _ in range(nLayers)])
+        blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
+        self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLength, nHeads,
+                                                      dropout, bias, isCausal=False)
+                                           for _ in range(nLayers)])
 
         self.norm = torch.nn.LayerNorm(embedDim)
         self.ffOut = torch.nn.Linear(embedDim, vocabSize, bias=False)
 
     def filmDims(self) -> List[int]:
-        if self.filmConditioned:
-            return [self.embedDim] * (2 * self.nLayers)
-        else:
-            return [self.embedDim] * (0)
+        # one entry per FiLM slot, in the order forward() consumes them
+        assert self.filmConditioned, ("filmDims() is only meaningful for a network built with "
+                                      "filmConditioned=True")
+        return [self.embedDim] * sum(block.nFilmLayers for block in self.blocks)
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
         if self.filmConditioned:
@@ -189,8 +171,10 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         if self.dropout:
             x = self.dropout(x)
 
-        for i, block in enumerate(self.blocks):
-            x = block(x, tEmbed, embedding, 2*i)
+        i = 0   # index of the next FiLM slot
+        for block in self.blocks:
+            x = block(x, tEmbed, embedding, i)
+            i += block.nFilmLayers
 
         x = self.norm(x)
         return self.ffOut(x)  # return the logits

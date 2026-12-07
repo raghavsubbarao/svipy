@@ -7,7 +7,7 @@ s=0 the last step has reveal probability 1, so no [M] tokens may survive.
 import pytest
 import torch
 
-from svipy.svi.normflow import timeConditionedField
+from svipy.embed import timeConditionedField, nullTimeEmbedding
 from svipy.llm.diffusion import (
     maskedDiscretePath,
     linearNoiseSchedule,
@@ -34,7 +34,7 @@ def path(request):
 @pytest.fixture
 def field():
     net = scalarConditionedDiffusionTransformer(V, 32, L, 4, 2, dropout=0.1)
-    return timeConditionedField(net)
+    return timeConditionedField(net, nullTimeEmbedding())
 
 
 @pytest.fixture
@@ -109,7 +109,7 @@ def test_samples_come_from_model_distribution(path):
         net.ffOut.weight.zero_()
         net.ffOut.bias.fill_(-1e4)
         net.ffOut.bias[target] = 0.
-    sampler = maskedDiffusionLMSampler(path, timeConditionedField(net))
+    sampler = maskedDiffusionLMSampler(path, timeConditionedField(net, nullTimeEmbedding()))
     out = sampler.interpolate(torch.full((B, L), path.maskIndex), 0., 1., 5)
     assert (out == target).all()
 

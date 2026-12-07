@@ -84,3 +84,104 @@ def test_buffers_not_in_state_dict(rope):
 def test_odd_dims_rejected():
     with pytest.raises(AssertionError):
         rotaryPositionEmbedding(7, MAXLEN)
+
+
+# ------------------------ wiring: attention / block / denoiser ------------------------
+
+from svipy.embed import (nullPositionEmbedding, nullTimeEmbedding, adaNormTimeEmbedding,
+                         timeConditionedField)
+from svipy.recurrent.attention import multiHeadAttentionTorchSDP
+from svipy.llm.transformer import transformerBlock
+from svipy.llm.diffusion import scalarConditionedDiffusionTransformer
+
+E, H, L = 16, 4, 10          # embed dim, heads (dHead = 4), sequence length
+DHEAD = E // H
+
+
+def isPermutationEquivariant(module, x):
+    p = torch.randperm(x.shape[1])
+    return torch.allclose(module(x)[:, p], module(x[:, p]), atol=1e-5)
+
+
+def test_attention_without_rope_unchanged():
+    torch.manual_seed(1)
+    plain = multiHeadAttentionTorchSDP(E, E, H, L, isCausal=False).eval()
+    torch.manual_seed(1)
+    withNone = multiHeadAttentionTorchSDP(E, E, H, L, isCausal=False, rope=None).eval()
+    x = torch.randn(2, L, E)
+    assert torch.equal(plain(x), withNone(x))
+
+
+def test_attention_rope_matches_manual_rotation():
+    rope = rotaryPositionEmbedding(DHEAD, L)
+    mha = multiHeadAttentionTorchSDP(E, E, H, L, isCausal=False, rope=rope).eval()
+    x = torch.randn(2, L, E)
+    q, k, v = mha.Wqkv(x).view(2, L, 3, H, DHEAD).permute(2, 0, 3, 1, 4)
+    pos = torch.arange(L)
+    ctx = torch.nn.functional.scaled_dot_product_attention(rope(q, pos), rope(k, pos), v)
+    expected = mha.ff(ctx.transpose(1, 2).reshape(2, L, E))
+    assert torch.allclose(mha(x), expected, atol=1e-6)
+
+
+def test_block_without_rope_is_permutation_equivariant():
+    block = transformerBlock(E, L, H).eval()
+    assert isPermutationEquivariant(block, torch.randn(2, L, E))
+
+
+def test_block_with_rope_sees_token_order():
+    block = transformerBlock(E, L, H, rope=rotaryPositionEmbedding(DHEAD, L)).eval()
+    assert block.mha.rope is not None
+    assert not isPermutationEquivariant(block, torch.randn(2, L, E))
+
+
+def test_rope_dims_must_match_head_dims():
+    with pytest.raises(AssertionError):
+        multiHeadAttentionTorchSDP(E, E, H, L, isCausal=False, rope=rotaryPositionEmbedding(2 * DHEAD, L))
+
+
+@pytest.mark.xfail(strict=True, reason="dHead check only runs when contextLen is given")
+def test_rope_dims_checked_without_context_length():
+    with pytest.raises(AssertionError):
+        multiHeadAttentionTorchSDP(E, E, H, None, isCausal=False, rope=rotaryPositionEmbedding(2 * DHEAD, L))
+
+
+def test_rope_too_short_for_context_rejected():
+    with pytest.raises(AssertionError):
+        multiHeadAttentionTorchSDP(E, E, H, L, isCausal=False, rope=rotaryPositionEmbedding(DHEAD, L - 1))
+
+
+def test_rope_too_short_for_sequence_rejected_at_forward():
+    mha = multiHeadAttentionTorchSDP(E, E, H, None, isCausal=False, rope=rotaryPositionEmbedding(DHEAD, 4))
+    with pytest.raises(AssertionError):
+        mha(torch.randn(1, 5, E))
+
+
+@pytest.mark.parametrize("film", [False, True], ids=["null", "film"])
+def test_denoiser_rope_only(film):
+    rope = rotaryPositionEmbedding(DHEAD, L)
+    net = scalarConditionedDiffusionTransformer(50, E, L, H, 2, filmConditioned=film,
+                                                positionEmbed=nullPositionEmbedding(E), rope=rope).eval()
+    assert all(block.mha.rope is rope for block in net.blocks)   # one shared instance
+    assert not any("sin" in k or "cos" in k for k in net.state_dict())
+
+    emb = adaNormTimeEmbedding(8, net.filmDims()) if film else nullTimeEmbedding()
+    field = timeConditionedField(net, emb)
+    x = torch.randint(0, 51, (2, L))
+    out = field(x, torch.rand(2))
+    assert out.shape == (2, L, 50)
+
+    # without absolute positions, order information can only come from RoPE
+    p = torch.randperm(L)
+    t = torch.full((2,), 0.5)
+    assert not torch.allclose(field(x, t)[:, p], field(x[:, p], t), atol=1e-5)
+
+
+def test_denoiser_without_any_positions_is_order_blind():
+    # control for the test above: no absolute embedding and no RoPE
+    net = scalarConditionedDiffusionTransformer(50, E, L, H, 2,
+                                                positionEmbed=nullPositionEmbedding(E)).eval()
+    field = timeConditionedField(net, nullTimeEmbedding())
+    x = torch.randint(0, 51, (2, L))
+    t = torch.full((2,), 0.5)
+    p = torch.randperm(L)
+    assert torch.allclose(field(x, t)[:, p], field(x[:, p], t), atol=1e-5)

@@ -3,7 +3,8 @@ import torch
 
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
-                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, adaNormTimeEmbedding)
+                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding,
+                         adaNormTimeEmbedding, rotaryPositionEmbedding)
 from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
@@ -112,9 +113,12 @@ class filmTransformerBlock(diffTransformerBlock):
     """
     nFilmLayers = 2
 
-    def __init__(self, embedDim, contextLength, nHeads,
-                 dropout: float = 0., bias: bool = False, isCausal: bool = False):
-        super(filmTransformerBlock, self).__init__(embedDim, contextLength, nHeads, dropout, bias, isCausal)
+    def __init__(self, embedDim: int, contextLength: int, nHeads: int,
+                 dropout: float = 0., bias: bool = False,
+                 isCausal: bool = False, expansionRatio: int = 4,
+                 rope: Optional[rotaryPositionEmbedding] = None):
+        super(filmTransformerBlock, self).__init__(embedDim, contextLength, nHeads, dropout,
+                                                   bias, isCausal, expansionRatio, rope)
 
         # layer norms are now pure normalization (zero mean, unit variance);
         # scale and shift come from the time embedding
@@ -129,13 +133,13 @@ class filmTransformerBlock(diffTransformerBlock):
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
     def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
                  nLayers: int, dropout: float = 0., bias:bool=False, filmConditioned: bool = False,
-                 positionEmbed: Optional[positionEmbedding] = None):
+                 positionEmbed: Optional[positionEmbedding] = None, rope: Optional[rotaryPositionEmbedding] = None):
         super(scalarConditionedDiffusionTransformer, self).__init__()
         self.embedDim, self.nLayers = embedDim, nLayers
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
         self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
-        assert self.positionEmbed.maxLength() is None or contextLength <= self.positionEmbed.maxLength()
+        assert self.positionEmbed.maxLen() is None or contextLength <= self.positionEmbed.maxLen()
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
@@ -143,8 +147,8 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         # sees the whole (partially masked) sequence at once
         self.filmConditioned = filmConditioned
         blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
-        self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLength, nHeads,
-                                                      dropout, bias, isCausal=False)
+        self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLength, nHeads, dropout,
+                                                      bias,  isCausal=False, rope=rope)
                                            for _ in range(nLayers)])
 
         self.norm = torch.nn.LayerNorm(embedDim)

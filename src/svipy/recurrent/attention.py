@@ -43,7 +43,7 @@ class singleCausalAttention(torch.nn.Module):
     Simple single head self-attention class with causal mask
     """
 
-    def __init__(self, n_in: int, n_out: int, contextLength: int, dropout: float = 0., bias: bool = False):
+    def __init__(self, n_in: int, n_out: int, contextLen: int, dropout: float = 0., bias: bool = False):
         super(singleCausalAttention, self).__init__()
 
         self.n_in = n_in
@@ -57,14 +57,14 @@ class singleCausalAttention(torch.nn.Module):
         else:
             self.dropout = None
 
-        self.contextLength = contextLength
-        self.register_buffer('mask', torch.triu(torch.ones(contextLength, contextLength), diagonal=1).bool())
+        self.contextLen = contextLen
+        self.register_buffer('mask', torch.triu(torch.ones(contextLen, contextLen), diagonal=1).bool())
 
     def forward(self, y):
         # y -> b X t X n_in
         # check size isn't greater than context length
         nTokens = y.shape[1]
-        assert (nTokens <= self.contextLength)
+        assert (nTokens <= self.contextLen)
 
         que = self.Wq(y)  # y @ self.Wq  # b X t X n_out
         key = self.Wk(y)  # y @ self.Wk  # b X t X n_out
@@ -84,19 +84,19 @@ class singleCausalAttention(torch.nn.Module):
 
 class multiHeadAttention(torch.nn.Module):
 
-    def __init__(self, n_in: int, n_out: int, nHeads: int, contextLength: Optional[int] = None,
+    def __init__(self, n_in: int, n_out: int, nHeads: int, contextLen: Optional[int] = None,
                  dropout: float = 0., bias: bool = False, isCausal: bool = True):
         super(multiHeadAttention, self).__init__()
 
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
-        assert (not isCausal) or (contextLength is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLen is not None), "contextLength required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
         self.nHeads = nHeads
         self.dHead = n_out // nHeads
-        self.contextLength = contextLength
+        self.contextLen = contextLen
         self.is_causal = isCausal
 
         self.Wqkv = torch.nn.Linear(n_in, 3 * n_out, bias=bias)
@@ -108,7 +108,7 @@ class multiHeadAttention(torch.nn.Module):
             self.dropout = None
 
         if isCausal:
-            self.register_buffer("mask", torch.triu(torch.ones(contextLength, contextLength), diagonal=1).bool())
+            self.register_buffer("mask", torch.triu(torch.ones(contextLen, contextLen), diagonal=1).bool())
 
     def forward(self, y):
         b, nTokens, _ = y.shape
@@ -138,19 +138,19 @@ class multiHeadAttention(torch.nn.Module):
 
 class multiHeadAttentionTorch(torch.nn.Module):
 
-    def __init__(self, n_in: int, n_out: int, nHeads: int, contextLength: Optional[int] = None,
+    def __init__(self, n_in: int, n_out: int, nHeads: int, contextLen: Optional[int] = None,
                  dropout: float = 0., bias: bool = False, isCausal: bool = True, needWts: bool = True):
         super(multiHeadAttentionTorch, self).__init__()
 
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
-        assert (not isCausal) or (contextLength is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLen is not None), "contextLength required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
         self.nHeads = nHeads
         self.dHead = n_out // nHeads
-        self.contextLength = contextLength
+        self.contextLen = contextLen
         self.is_causal = isCausal
         self.needWeights = needWts
 
@@ -159,13 +159,13 @@ class multiHeadAttentionTorch(torch.nn.Module):
 
         self.ff = torch.nn.Linear(n_out, n_out)  # linear layer to combine outputs
         if isCausal:
-            self.register_buffer("mask", torch.triu(torch.ones(contextLength, contextLength), diagonal=1).bool())
+            self.register_buffer("mask", torch.triu(torch.ones(contextLen, contextLen), diagonal=1).bool())
 
     def forward(self, y):
         b, nTokens, _ = y.shape
 
         if self.is_causal:
-            assert self.contextLength >= nTokens
+            assert self.contextLen >= nTokens
             mask = self.mask[:nTokens, :nTokens]
             context, _ = self.mha(y, y, y, attn_mask=mask, need_weights=self.needWeights)
         else:
@@ -202,10 +202,13 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
 
         self.rope = rope
         if self.rope is not None and contextLen is not None:
-            assert self.rope.maxLen >= contextLen
+            assert self.rope.maxLen >= contextLen, f"RoPE length {self.rope.maxLen} less than context length {contextLen}"
+            assert self.rope.nDims == self.dHead, f"RoPE dims {self.rope.nDims} doesn't match head dimension {self.dHead}"
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         b, nTokens, _ = input.shape
+        if self.rope is not None:
+            assert self.rope.maxLen >= nTokens, f"RoPE length {self.rope.maxLen} less than context length {nTokens}"
 
         qkv = self.Wqkv(input)  # b X nTokens X 3*nout
         qkv = qkv.view(b, nTokens, 3, self.nHeads, self.dHead)  # b x nTokens x 3 x nHeads x dHead

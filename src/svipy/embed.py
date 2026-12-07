@@ -312,7 +312,7 @@ class positionEmbedding(torch.nn.Module, abc.ABC):
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
         pass
 
-    def maxLength(self) -> int | None:
+    def maxLen(self) -> int | None:
         return None
 
 
@@ -333,7 +333,7 @@ class learnablePositionEmbedding(positionEmbedding):
         assert torch.max(positions) < self.embedding.num_embeddings
         return self.embedding(positions)
 
-    def maxLength(self) -> int:
+    def maxLen(self) -> int:
         return self.embedding.num_embeddings
 
 
@@ -348,12 +348,18 @@ class sinusoidalPositionEmbedding(positionEmbedding):
 
 
 class rotaryPositionEmbedding(torch.nn.Module):
-    def __init__(self, nDims: int, maxLength: int, base: float = 10000.):
+    """
+    Rotary position embedding (RoPE). Since it is relative spatial
+    embedding this is not derived from timeEmbedding or positionEmbedding.
+    object needs to be passed as an argument to the ctor of a transformer
+    """
+    def __init__(self, nDims: int, maxLen: int, base: float = 10000.):
         super(rotaryPositionEmbedding, self).__init__()
 
         assert nDims % 2 == 0
-        self.maxLen = maxLength
-        angles = torch.arange(maxLength)[:, None] * sinusoidalFrequencies(nDims, base)
+        self.nDims = nDims
+        self.maxLen = maxLen
+        angles = torch.arange(maxLen)[:, None] * sinusoidalFrequencies(nDims, base)
 
         # persistent = False => not checkpointed as they are fully determined
         self.register_buffer('sin', angles.sin(), persistent=False)

@@ -352,6 +352,10 @@ class rotaryPositionEmbedding(torch.nn.Module):
     Rotary position embedding (RoPE). Since it is relative spatial
     embedding this is not derived from timeEmbedding or positionEmbedding.
     object needs to be passed as an argument to the ctor of a transformer
+
+    For ease of implementation, index i is paired with i + d / 2 for
+    applying the rotations. Pairing consecutive indices would be mathematically
+    equivalent but the code be a bit messier.
     """
     def __init__(self, nDims: int, maxLen: int, base: float = 10000.):
         super(rotaryPositionEmbedding, self).__init__()
@@ -366,6 +370,11 @@ class rotaryPositionEmbedding(torch.nn.Module):
         self.register_buffer('cos', angles.cos(), persistent=False)
 
     def forward(self, input: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        """
+        :param input: shape (B, H, L, dHead)
+        :param positions: shape (L,)
+        :return:
+        """
         cos, sin = self.cos[positions].to(input.dtype), self.sin[positions].to(input.dtype)
         x1, x2 = input.chunk(2, dim=-1)
         return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)

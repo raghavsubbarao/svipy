@@ -139,7 +139,6 @@ def test_rope_dims_must_match_head_dims():
         multiHeadAttentionTorchSDP(E, E, H, L, isCausal=False, rope=rotaryPositionEmbedding(2 * DHEAD, L))
 
 
-@pytest.mark.xfail(strict=True, reason="dHead check only runs when contextLen is given")
 def test_rope_dims_checked_without_context_length():
     with pytest.raises(AssertionError):
         multiHeadAttentionTorchSDP(E, E, H, None, isCausal=False, rope=rotaryPositionEmbedding(2 * DHEAD, L))

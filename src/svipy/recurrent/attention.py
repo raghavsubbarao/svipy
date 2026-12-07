@@ -90,7 +90,7 @@ class multiHeadAttention(torch.nn.Module):
 
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
-        assert (not isCausal) or (contextLen is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLen is not None), "contextLen required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
@@ -144,7 +144,7 @@ class multiHeadAttentionTorch(torch.nn.Module):
 
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
-        assert (not isCausal) or (contextLen is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLen is not None), "contextLen required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
@@ -187,7 +187,7 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
         # contextLength is not really required here since
         # torch builds the mask within the SDP call.
         # retained here for symmetry with other classes.
-        assert (not isCausal) or (contextLen is not None), "contextLength required for causal attention"
+        # assert (not isCausal) or (contextLen is not None), "contextLen required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
@@ -201,14 +201,18 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
         self.ff = torch.nn.Linear(n_out, n_out)  # linear layer to combine outputs
 
         self.rope = rope
-        if self.rope is not None and contextLen is not None:
-            assert self.rope.maxLen >= contextLen, f"RoPE length {self.rope.maxLen} less than context length {contextLen}"
-            assert self.rope.nDims == self.dHead, f"RoPE dims {self.rope.nDims} doesn't match head dimension {self.dHead}"
+        if self.rope is not None:
+            assert self.rope.nDims == self.dHead, \
+                f"RoPE dims {self.rope.nDims} doesn't match head dimension {self.dHead}"
+            if contextLen is not None:
+                assert self.rope.maxLen >= contextLen, \
+                    f"RoPE length {self.rope.maxLen} less than context length {contextLen}"
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         b, nTokens, _ = input.shape
         if self.rope is not None:
-            assert self.rope.maxLen >= nTokens, f"RoPE length {self.rope.maxLen} less than context length {nTokens}"
+            assert self.rope.maxLen >= nTokens, \
+                f"RoPE length {self.rope.maxLen} less than context length {nTokens}"
 
         qkv = self.Wqkv(input)  # b X nTokens X 3*nout
         qkv = qkv.view(b, nTokens, 3, self.nHeads, self.dHead)  # b x nTokens x 3 x nHeads x dHead

@@ -184,11 +184,6 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
         # output dimension must be a multiple of n_heads
         assert (n_out % nHeads == 0)
 
-        # contextLength is not really required here since
-        # torch builds the mask within the SDP call.
-        # retained here for symmetry with other classes.
-        # assert (not isCausal) or (contextLen is not None), "contextLen required for causal attention"
-
         self.n_in = n_in
         self.n_out = n_out
         self.nHeads = nHeads

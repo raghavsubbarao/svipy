@@ -6,13 +6,13 @@ from svipy.recurrent.attention import multiHeadAttentionTorchSDP
 
 class transformerBlock(torch.nn.Module):
 
-    def __init__(self, embedDim: int, contextLength: int, nHeads: int,
+    def __init__(self, embedDim: int, contextLen: int, nHeads: int,
                  dropout: float=0., bias: bool=False,
                  isCausal: bool=False, expansionRatio: int = 4,
                  rope: Optional[rotaryPositionEmbedding] = None):
         super(transformerBlock, self).__init__()
         self.mha = multiHeadAttentionTorchSDP(n_in=embedDim, n_out=embedDim, nHeads=nHeads,
-                                              contextLen=contextLength, dropout=dropout,
+                                              contextLen=contextLen, dropout=dropout,
                                               bias=bias, isCausal=isCausal, rope=rope)
 
         # feed forward

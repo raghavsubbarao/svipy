@@ -113,11 +113,11 @@ class filmTransformerBlock(diffTransformerBlock):
     """
     nFilmLayers = 2
 
-    def __init__(self, embedDim: int, contextLength: int, nHeads: int,
+    def __init__(self, embedDim: int, contextLen: int, nHeads: int,
                  dropout: float = 0., bias: bool = False,
                  isCausal: bool = False, expansionRatio: int = 4,
                  rope: Optional[rotaryPositionEmbedding] = None):
-        super(filmTransformerBlock, self).__init__(embedDim, contextLength, nHeads, dropout,
+        super(filmTransformerBlock, self).__init__(embedDim, contextLen, nHeads, dropout,
                                                    bias, isCausal, expansionRatio, rope)
 
         # layer norms are now pure normalization (zero mean, unit variance);
@@ -131,15 +131,15 @@ class filmTransformerBlock(diffTransformerBlock):
 
 
 class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
-    def __init__(self, vocabSize: int, embedDim: int, contextLength: int, nHeads: int,
+    def __init__(self, vocabSize: int, embedDim: int, contextLen: int, nHeads: int,
                  nLayers: int, dropout: float = 0., bias:bool=False, filmConditioned: bool = False,
                  positionEmbed: Optional[positionEmbedding] = None, rope: Optional[rotaryPositionEmbedding] = None):
         super(scalarConditionedDiffusionTransformer, self).__init__()
         self.embedDim, self.nLayers = embedDim, nLayers
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
-        self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
+        self.positionEmbed = learnablePositionEmbedding(embedDim, contextLen) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
-        assert self.positionEmbed.maxLen() is None or contextLength <= self.positionEmbed.maxLen()
+        assert self.positionEmbed.maxLen() is None or contextLen <= self.positionEmbed.maxLen()
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
@@ -147,8 +147,8 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         # sees the whole (partially masked) sequence at once
         self.filmConditioned = filmConditioned
         blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
-        self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLength, nHeads, dropout,
-                                                      bias,  isCausal=False, rope=rope)
+        self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLen, nHeads, dropout,
+                                                      bias, isCausal=False, rope=rope)
                                            for _ in range(nLayers)])
 
         self.norm = torch.nn.LayerNorm(embedDim)

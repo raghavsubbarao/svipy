@@ -206,3 +206,8 @@ if __name__ == "__main__":
     llm = gptLargeLanguageModel(network).to(device)
     dl = DataLoader(llmds, batch_size=32, shuffle=True)
     llm.gpt(next(iter(dl))[0].to(device))
+
+    prompt = "Let us kill him and we'll have corn at our own price."
+    tokens = torch.tensor([llmds.stoi[c] for c in prompt], dtype=torch.long)
+    tokens = llm.generateText(tokens.view(1, -1).to(device), 20, 0.1).cpu().numpy()[0]
+    print(''.join([llmds.itos[i] for i in tokens]))

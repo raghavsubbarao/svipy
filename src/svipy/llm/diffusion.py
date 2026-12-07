@@ -3,7 +3,7 @@ import torch
 
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
-                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, filmTimeEmbedding)
+                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, adaGnTimeEmbedding)
 from svipy.recurrent.attention import multiHeadAttentionTorchSDP
 from svipy.svi.diffusion import noiseSchedule
 # from svipy.llm.transformer import transformerBlock
@@ -177,7 +177,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
         if self.filmConditioned:
-            return isinstance(embedding, filmTimeEmbedding)
+            return isinstance(embedding, adaGnTimeEmbedding)
         else:
             return isinstance(embedding, nullTimeEmbedding)
 
@@ -188,7 +188,10 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         x = wordEmbeds + positionEmbeds
         if self.dropout:
             x = self.dropout(x)
-        x = self.blocks(x)
+
+        for i, block in enumerate(self.blocks):
+            x = block(x, tEmbed, embedding, 2*i)
+
         x = self.norm(x)
         return self.ffOut(x)  # return the logits
 

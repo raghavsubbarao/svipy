@@ -6,7 +6,8 @@ from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditione
                          positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding,
                          adaNormTimeEmbedding, rotaryPositionEmbedding)
 from svipy.svi.diffusion import noiseSchedule
-from svipy.llm.transformer import transformerBlock
+from svipy.llm.transformer import transformerBlock, baseTransformer
+
 
 class linearNoiseSchedule(noiseSchedule):
     def __init__(self):
@@ -130,29 +131,18 @@ class filmTransformerBlock(diffTransformerBlock):
         return embedding.combine(x, tEmbed, (self.norm1, self.norm2)[k], i + k, featureDim=-1)
 
 
-class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
-    def __init__(self, vocabSize: int, embedDim: int, contextLen: int, nHeads: int,
-                 nLayers: int, dropout: float = 0., bias:bool=False, filmConditioned: bool = False,
-                 positionEmbed: Optional[positionEmbedding] = None, rope: Optional[rotaryPositionEmbedding] = None):
-        super(scalarConditionedDiffusionTransformer, self).__init__()
-        self.embedDim, self.nLayers = embedDim, nLayers
-        self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
-        self.positionEmbed = learnablePositionEmbedding(embedDim, contextLen) if positionEmbed is None else positionEmbed
-        assert self.positionEmbed.nDims == embedDim
-        assert self.positionEmbed.maxLen() is None or contextLen <= self.positionEmbed.maxLen()
-
-        self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
-
-        # transformer blocks - bidirectional, since the denoiser
-        # sees the whole (partially masked) sequence at once
-        self.filmConditioned = filmConditioned
-        blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
-        self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLen, nHeads, dropout,
-                                                      bias, isCausal=False, rope=rope)
-                                           for _ in range(nLayers)])
-
-        self.norm = torch.nn.LayerNorm(embedDim)
-        self.ffOut = torch.nn.Linear(embedDim, vocabSize, bias=False)
+class scalarConditionedDiffusionTransformer(baseTransformer, scalarConditionedNetwork):
+    def __init__(self, vocabSize: int, embedDim: int, contextLen: int,
+                 nHeads: int, nLayers: int, dropout: float = 0., bias:bool=False,
+                 blockClass=diffTransformerBlock,
+                 positionEmbed: Optional[positionEmbedding] = None,
+                 rope: Optional[rotaryPositionEmbedding] = None):
+        super(scalarConditionedDiffusionTransformer, self).__init__(vocabSize, embedDim, contextLen,
+                                                                    nHeads, nLayers, dropout, bias,
+                                                                    isCausal=False, expansionRatio=4,
+                                                                    blockClass=blockClass, rope=rope,
+                                                                    positionEmbed=positionEmbed)
+        self.filmConditioned = (blockClass==filmTransformerBlock)
 
     def filmDims(self) -> List[int]:
         # one entry per FiLM slot, in the order forward() consumes them
@@ -167,20 +157,14 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
             return isinstance(embedding, nullTimeEmbedding)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding):
-        _, seqLen = input.shape
-        wordEmbeds = self.wordEmbed(input)
-        positionEmbeds = self.positionEmbed(torch.arange(seqLen, device=input.device))
-        x = wordEmbeds + positionEmbeds
-        if self.dropout:
-            x = self.dropout(x)
+        h, i = self._embed(input), 0
 
-        i = 0   # index of the next FiLM slot
         for block in self.blocks:
-            x = block(x, tEmbed, embedding, i)
+            h = block(h, tEmbed, embedding, i)
             i += block.nFilmLayers
 
-        x = self.norm(x)
-        return self.ffOut(x)  # return the logits
+        h = self._head(h)
+        return h  # return the logits
 
 
 class maskedDiffusionLM(baseTorchModel):

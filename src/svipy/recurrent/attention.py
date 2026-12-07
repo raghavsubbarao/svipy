@@ -2,6 +2,9 @@ import abc
 import torch
 from typing import Optional
 
+from svipy.embed import rotaryPositionEmbedding
+
+
 class singleSelfAttention(torch.nn.Module):
     """
     Simple single head self-attention class
@@ -173,8 +176,9 @@ class multiHeadAttentionTorch(torch.nn.Module):
 
 class multiHeadAttentionTorchSDP(torch.nn.Module):
 
-    def __init__(self, n_in: int, n_out: int, nHeads: int, contextLength: Optional[int] = None,
-                 dropout: float = 0., bias: bool = False, isCausal: bool = True):
+    def __init__(self, n_in: int, n_out: int, nHeads: int, contextLen: Optional[int] = None,
+                 dropout: float = 0., bias: bool = False, isCausal: bool = True,
+                 rope: rotaryPositionEmbedding | None = None):
         super(multiHeadAttentionTorchSDP, self).__init__()
 
         # output dimension must be a multiple of n_heads
@@ -183,26 +187,33 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
         # contextLength is not really required here since
         # torch builds the mask within the SDP call.
         # retained here for symmetry with other classes.
-        assert (not isCausal) or (contextLength is not None), "contextLength required for causal attention"
+        assert (not isCausal) or (contextLen is not None), "contextLength required for causal attention"
 
         self.n_in = n_in
         self.n_out = n_out
         self.nHeads = nHeads
         self.dHead = n_out // nHeads
-        self.contextLength = contextLength
+        self.contextLength = contextLen
         self.dropout = dropout
         self.is_causal = isCausal
 
         self.Wqkv = torch.nn.Linear(n_in, 3 * n_out, bias=bias)
         self.ff = torch.nn.Linear(n_out, n_out)  # linear layer to combine outputs
 
-    def forward(self, y):
-        b, nTokens, _ = y.shape
+        self.rope = rope
+        if self.rope is not None and contextLen is not None:
+            assert self.rope.maxLen >= contextLen
 
-        qkv = self.Wqkv(y)  # b X nTokens X 3*nout
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        b, nTokens, _ = input.shape
+
+        qkv = self.Wqkv(input)  # b X nTokens X 3*nout
         qkv = qkv.view(b, nTokens, 3, self.nHeads, self.dHead)  # b x nTokens x 3 x nHeads x dHead
         qkv = qkv.permute(2, 0, 3, 1, 4)  # 3 x b x nHeads x nTokens x dHead
         que, key, val = qkv  # each is b x nHeads x nTokens x dHead
+        if self.rope is not None:
+            pos = torch.arange(nTokens, device=input.device)
+            que, key = self.rope(que, pos), self.rope(key, pos)
 
         dropout = 0. if not self.training else self.dropout
 

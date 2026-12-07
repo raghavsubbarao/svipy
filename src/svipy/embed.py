@@ -21,13 +21,13 @@ def sinusoidalFrequencies(nDims: int, base: float = 10000.0) -> torch.Tensor:
     return torch.pow(base, -2 * torch.arange(nDims // 2) / nDims)
 
 
-def sinusoidalFeatures(x: torch.Tensor, frequencies: torch.Tensor) -> torch.Tensor:
+def sinusoidalFeatures(t: torch.Tensor, frequencies: torch.Tensor) -> torch.Tensor:
     """
-    :param x: scalar or (N,) values (times or positions); flattened to (N, 1)
+    :param t: scalar or (N,) values (times or positions); flattened to (N, 1)
     :param frequencies: (nDims // 2,) from sinusoidalFrequencies
     :return: (N, nDims) features [sin(x * f), cos(x * f)]
     """
-    angles = x.reshape(-1, 1) * frequencies
+    angles = t.reshape(-1, 1) * frequencies
     return torch.cat([torch.sin(angles), torch.cos(angles)], dim=-1)
 
 
@@ -48,8 +48,8 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
     is encoded in the combine function.
     """
     @abc.abstractmethod
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int,
-                featureDim: int = 1) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor,
+                layer: torch.nn.Module, i: int, featureDim: int = 1) -> torch.Tensor:
         """
         :param input: the input tensor
         :param tEmbed: the time embedding tensor
@@ -81,13 +81,19 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
         """
         if target.dim() == 2:
             return t
+
         featureDim = featureDim % target.dim()
         assert featureDim != 0, "featureDim cannot be the batch axis"
+
+        # shape to view t - [B/1,...,k,...] where k is on featureDim
         shape = [1] * target.dim()
         shape[0], shape[featureDim] = t.shape
+
+        # shape to convert to - keep t's shape on batch and featureDim
         sizes = list(target.shape)
-        sizes[0], sizes[featureDim] = -1, -1    # keep t's batch and feature sizes
-        return t.view(shape).expand(sizes)
+        sizes[0], sizes[featureDim] = -1, -1
+
+        return t.view(shape).expand(sizes)  # reshape and return
 
 
 class nullTimeEmbedding(timeEmbedding):
@@ -97,8 +103,9 @@ class nullTimeEmbedding(timeEmbedding):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
 
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int,
-                featureDim: int = 1) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor,
+                layer: torch.nn.Module, i: int, featureDim: int = 1) -> torch.Tensor:
+        # ignore embedding - apply layer and return
         return layer(input)
 
 
@@ -109,8 +116,8 @@ class concatTimeEmbedding(timeEmbedding, abc.ABC):
     Subclasses only decide what the embedded time looks like (forward).
     Not usable with fixed-width residual networks such as transformers.
     """
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int,
-                featureDim: int = 1) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor,
+                layer: torch.nn.Module, i: int, featureDim: int = 1) -> torch.Tensor:
         if i == 0:
             # only the first layer takes the time as an input
             tEmbed = self._expandToMatch(tEmbed, input, featureDim)
@@ -128,10 +135,10 @@ class identityTimeEmbedding(concatTimeEmbedding):
 
 
 class fourierTimeEmbedding(concatTimeEmbedding):
-    def __init__(self, nDims: int):
+    def __init__(self, nDims: int, base: float=10000.0):
         super().__init__()
         self.nDims = nDims
-        self.register_buffer('frequencies', sinusoidalFrequencies(nDims))
+        self.register_buffer('frequencies', sinusoidalFrequencies(nDims, base))
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         # (B,) or scalar/shared t -> (B, nDims) or (1, nDims)
@@ -187,8 +194,8 @@ class filmTimeEmbedding(timeEmbedding):
         betas = [c[..., d:] for c, d in zip(chunks, self.dims)]
         return list(zip(gammas, betas))  # one (gamma_i, beta_i) pair per layer, indexable by i
 
-    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int,
-                featureDim: int = 1):
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor,
+                layer: torch.nn.Module, i: int, featureDim: int = 1) -> torch.Tensor:
         gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
         gamma = self._expandToMatch(gamma, out, featureDim)
@@ -211,8 +218,7 @@ class adaNormTimeEmbedding(filmTimeEmbedding):
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None,
                  zeroInit: bool = True):
-        super(adaNormTimeEmbedding, self).__init__(nDims, dims,
-                                                   hiddenDims, activation, zeroInit)
+        super(adaNormTimeEmbedding, self).__init__(nDims, dims, hiddenDims, activation, zeroInit)
 
     @staticmethod
     def _modulate(out: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
@@ -332,10 +338,28 @@ class learnablePositionEmbedding(positionEmbedding):
 
 
 class sinusoidalPositionEmbedding(positionEmbedding):
-    def __init__(self, nDims: int):
+    def __init__(self, nDims: int, base: float = 10000.):
         super().__init__(nDims)
-        self.register_buffer('frequencies', sinusoidalFrequencies(nDims))
+        self.register_buffer('frequencies', sinusoidalFrequencies(nDims, base))
 
     def forward(self, positions: torch.Tensor) -> torch.Tensor:
         assert positions.dim() == 1
         return sinusoidalFeatures(positions, self.frequencies)   # (L, nDims)
+
+
+class rotaryPositionEmbedding(torch.nn.Module):
+    def __init__(self, nDims: int, maxLength: int, base: float = 10000.):
+        super(rotaryPositionEmbedding, self).__init__()
+
+        assert nDims % 2 == 0
+        self.maxLen = maxLength
+        angles = torch.arange(maxLength)[:, None] * sinusoidalFrequencies(nDims, base)
+
+        # persistent = False => not checkpointed as they are fully determined
+        self.register_buffer('sin', angles.sin(), persistent=False)
+        self.register_buffer('cos', angles.cos(), persistent=False)
+
+    def forward(self, input: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+        cos, sin = self.cos[positions].to(input.dtype), self.sin[positions].to(input.dtype)
+        x1, x2 = input.chunk(2, dim=-1)
+        return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)

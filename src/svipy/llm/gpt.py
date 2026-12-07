@@ -48,10 +48,9 @@ class generativePretrainedTransformer(baseTransformer):
                  nHeads: int, nLayers: int, dropout: float = 0., bias=False,
                  positionEmbed: Optional[positionEmbedding] = None,
                  rope: Optional[rotaryPositionEmbedding] = None):
-        super(generativePretrainedTransformer, self).__init__(vocabSize, embedDim, contextLen,
-                                                              nHeads, nLayers, dropout, bias,
-                                                              isCausal=True, expansionRatio=4,
-                                                              blockClass=transformerBlock,
+        super(generativePretrainedTransformer, self).__init__(vocabSize, vocabSize, embedDim, contextLen,
+                                                              nHeads, nLayers, dropout, bias, isCausal=True,
+                                                              expansionRatio=4, blockClass=transformerBlock,
                                                               positionEmbed=positionEmbed, rope=rope)
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
@@ -64,7 +63,7 @@ class generativePretrainedTransformer(baseTransformer):
 
 class gptLargeLanguageModel(baseTorchModel):
     def __init__(self, network: generativePretrainedTransformer):
-        super(gptLargeLanguageModel, self).__init__(network)
+        super(gptLargeLanguageModel, self).__init__()
         self.gpt = network
 
         self.totalLossTracker = baseLossTracker(name="totalLoss")
@@ -77,7 +76,7 @@ class gptLargeLanguageModel(baseTorchModel):
     @torch.no_grad()
     def generateText(self, tokens, nNewTokens, temperature=0.0, top_p=None, top_k=None, eos_id=None):
         # TODO: top_p and top_k sampling
-        wasTraining = self.field.training
+        wasTraining = self.gpt.training
 
         try:
             self.gpt.eval()
@@ -92,8 +91,7 @@ class gptLargeLanguageModel(baseTorchModel):
                 conditioningTokens = tokens[:, -self.contextLen:]
 
                 # Get the predictions
-                with torch.no_grad():
-                    logits = self.gpt(conditioningTokens)
+                logits = self.gpt(conditioningTokens)
 
                 # Focus only on the last time step
                 # (batch, nTokens, vocabSize) becomes (batch, vocabSize)
@@ -135,103 +133,3 @@ class gptLargeLanguageModel(baseTorchModel):
 
 if __name__ == "__main__":
     pass
-
-    # # Step 1
-    # # test the transformer block
-    # torch.manual_seed(123)  # seed
-    # x = torch.rand(2, 4, 768)  # Shape: [batch_size, num_tokens, emb_dim]
-    # block = gptTransformerBlock(768, 1024, 12, 0.1)
-    # output = block(x)
-    # print("Input shape:", x.shape)
-    # print("Output shape:", output.shape)
-
-    # # Step 2
-    # # test the gpt module
-    # tokenizer = tiktoken.get_encoding("gpt2")
-    #
-    # batch = []
-    # txt1 = "Every effort moves you"
-    # txt2 = "Every day holds a"
-    # batch.append(torch.tensor(tokenizer.encode(txt1)))
-    # batch.append(torch.tensor(tokenizer.encode(txt2)))
-    # batch = torch.stack(batch, dim=0)
-    # print(batch)
-    #
-    # torch.manual_seed(123)
-    # model = generativePretrainedTransformer(**GPT2_SMALL_124M_CONFIG)
-    #
-    # logits = model(batch)
-    # print("Output shape:", logits.shape)
-    # # print(logits)
-
-    # total_params = sum(p.numel() for p in model.parameters())
-    # print(f"Total number of parameters: {total_params:,}")
-    # print(f"Adjusted number of parameters: {total_params - 50257 * 768:,}")
-
-    # # Step 3
-    # # Test the GPT model for text generation
-    # t = llmGpt(**GPT2_SMALL_124M_CONFIG)
-    # start = "Every effort moves you"
-    # tokens = t.textToToken(start)
-    # newTokens = t.generateText(tokens, 10)
-    # print(t.tokenToText(newTokens))
-
-    # Step 4
-    # Test the GPT model for simple training
-    # from svipy.llm.llmdataset import llmDataset
-    # from torch.utils.data import DataLoader
-    #
-    # llmConfig = GPT2_SMALL_124M_CONFIG
-    # model = gptLargeLanguageModel(**llmConfig)
-    #
-    # start = "I felt able to face"
-    # tokens = model.textToToken(start)
-    # newTokens = model.generateText(tokens, 10)
-    # print(model.tokenToText(newTokens))
-    #
-    # fname = "../../../data/llmbuild/the-verdict.txt"
-    # with open(fname, "r", encoding="utf-8") as f:
-    #     text_data = f.read()
-    #
-    # # Train/validation ratio
-    # train_ratio = 0.90
-    # split_idx = int(train_ratio * len(text_data))
-    # train_data = text_data[:split_idx]
-    # valid_data = text_data[split_idx:]
-    #
-    # trainDataset = llmDataset(train_data, model.tokenizer,
-    #                           maxLength=llmConfig['contextLength'],
-    #                           stride=llmConfig['contextLength'])
-    # validDataset = llmDataset(valid_data, model.tokenizer,
-    #                           maxLength=llmConfig['contextLength'],
-    #                           stride=llmConfig['contextLength'])
-    #
-    # # Create data loader
-    # trainDataloader = DataLoader(trainDataset, batch_size=2, shuffle=False,
-    #                              drop_last=False, num_workers=0)
-    # validDataloader = DataLoader(validDataset, batch_size=2, shuffle=False,
-    #                              drop_last=False, num_workers=0)
-    #
-    # device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    # model.to(device)  # no assignment model = model.to(device) necessary for nn.Module classes
-    #
-    # optimizer = torch.optim.AdamW(model.parameters(), lr=0.0004, weight_decay=0.1)
-    #
-    # model.trainLoop(trainDataloader, optimizer,
-    #                 epochs=10, reportIters=1,
-    #                 validDataLoader=validDataloader)
-    #
-    # tokens = model.textToToken(start)
-    # newTokens = model.generateText(tokens, 10)
-    # print(model.tokenToText(newTokens))
-    #
-    # # save the model
-    # torch.save({"model_state_dict": model.state_dict(),
-    #             "optimizer_state_dict": optimizer.state_dict()},
-    #            "../../../models/llm/gpt_small_test.pth"
-    # )
-    #
-    # # load the model
-    # checkpoint = torch.load("../../../models/llm/gpt_small_test.pth", weights_only=True)
-    # model = gptLargeLanguageModel(**llmConfig)
-    # model.load_state_dict(checkpoint["model_state_dict"])

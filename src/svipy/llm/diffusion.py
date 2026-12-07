@@ -138,11 +138,11 @@ class scalarConditionedDiffusionTransformer(baseTransformer, scalarConditionedNe
                  rope: Optional[rotaryPositionEmbedding] = None,
                  filmConditioned: bool = False):
         blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
-        super(scalarConditionedDiffusionTransformer, self).__init__(vocabSize + 1, embedDim, contextLen,
-                                                                    nHeads, nLayers, dropout, bias,
-                                                                    isCausal=False, expansionRatio=4,
-                                                                    blockClass=blockClass, rope=rope,
-                                                                    positionEmbed=positionEmbed)
+        super(scalarConditionedDiffusionTransformer, self).__init__(vocabSize + 1, vocabSize, embedDim, contextLen,
+                                                                    nHeads, nLayers, dropout, bias, isCausal=False,
+                                                                    expansionRatio=4, blockClass=blockClass,
+                                                                    positionEmbed=positionEmbed, rope=rope)
+
         self.filmConditioned = filmConditioned
 
     def filmDims(self) -> List[int]:

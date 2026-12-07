@@ -45,14 +45,14 @@ class transformerBlock(torch.nn.Module):
 
 
 class baseTransformer(torch.nn.Module):
-    def __init__(self, vocabSize: int, embedDim: int, contextLen: int, nHeads: int,
+    def __init__(self, inputDim: int, vocabSize: int, embedDim: int, contextLen: int, nHeads: int,
                  nLayers: int, dropout: float = 0., bias: bool = False, isCausal: bool = False,
                  expansionRatio: int = 4, blockClass=transformerBlock,
                  positionEmbed: Optional[positionEmbedding] = None,
                  rope: Optional[rotaryPositionEmbedding] = None):
         super(baseTransformer, self).__init__()
         self.embedDim, self.nLayers, self.contextLen = embedDim, nLayers, contextLen
-        self.wordEmbed = torch.nn.Embedding(vocabSize, embedDim)
+        self.wordEmbed = torch.nn.Embedding(inputDim, embedDim)
         self.positionEmbed = learnablePositionEmbedding(embedDim, contextLen) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
         assert self.positionEmbed.maxLen() is None or contextLen <= self.positionEmbed.maxLen()
@@ -75,5 +75,5 @@ class baseTransformer(torch.nn.Module):
         return self.dropout(h) if self.dropout else h
 
     def _head(self, input: torch.Tensor) -> torch.Tensor:
-        return self.ffout(self.norm(input))
+        return self.ffOut(self.norm(input))
 

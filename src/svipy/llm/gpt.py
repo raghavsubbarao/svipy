@@ -1,14 +1,13 @@
 from typing import Optional
 
 import torch
-import tiktoken
 
 from svipy.model import baseTorchModel, baseLossTracker
 from svipy.llm.transformer import transformerBlock, baseTransformer
 from svipy.embed import (positionEmbedding, learnablePositionEmbedding, rotaryPositionEmbedding)
 
 GPT2_SMALL_124M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
-                          "contextLength": 256,  # 1024,  # Context length
+                          "contextLen": 256,  # 1024,  # Context length
                           "embedDim": 768,        # Embedding dimension
                           "nHeads": 12,           # Number of attention heads
                           "nLayers": 12,          # Number of layers
@@ -17,7 +16,7 @@ GPT2_SMALL_124M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
                           }
 
 GPT2_MEDIUM_355M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
-                           "contextLength": 1024,  # Context length
+                           "contextLen": 1024,  # Context length
                            "embedDim": 1024,       # Embedding dimension
                            "nHeads": 16,           # Number of attention heads
                            "nLayers": 24,          # Number of layers
@@ -26,7 +25,7 @@ GPT2_MEDIUM_355M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
                            }
 
 GPT2_LARGE_774M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
-                          "contextLength": 1024,  # Context length
+                          "contextLen": 1024,  # Context length
                           "embedDim": 1280,       # Embedding dimension
                           "nHeads": 20,           # Number of attention heads
                           "nLayers": 36,          # Number of layers
@@ -35,7 +34,7 @@ GPT2_LARGE_774M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
                           }
 
 GPT2_XLARGE_1558M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
-                            "contextLength": 1024,  # Context length
+                            "contextLen": 1024,  # Context length
                             "embedDim": 1600,       # Embedding dimension
                             "nHeads": 25,           # Number of attention heads
                             "nLayers":48,          # Number of layers
@@ -55,10 +54,17 @@ class generativePretrainedTransformer(baseTransformer):
                                                               blockClass=transformerBlock,
                                                               positionEmbed=positionEmbed, rope=rope)
 
+    def forward(self, input: torch.Tensor) -> torch.Tensor:
+        h = self._embed(input)
+        for block in self.blocks:
+            h = block(h)
+        h = self._head(h)
+        return h  # return the logits
 
 
 class gptLargeLanguageModel(baseTorchModel):
     def __init__(self, network: generativePretrainedTransformer):
+        super(gptLargeLanguageModel, self).__init__(network)
         self.gpt = network
 
         self.totalLossTracker = baseLossTracker(name="totalLoss")
@@ -68,55 +74,43 @@ class gptLargeLanguageModel(baseTorchModel):
     def contextLen(self):
         return self.gpt.contextLen
 
-    def textToToken(self, text):
-        encoded = self.tokenizer.encode(text, allowed_special={'<|endoftext|>'})
-        return torch.tensor(encoded).unsqueeze(0)  # add batch dimension
-
-    def tokenToText(self, tokens):
-        flat = tokens.squeeze(0)  # remove batch dimension
-        return self.tokenizer.decode(flat.tolist())
-
+    @torch.no_grad()
     def generateText(self, tokens, nNewTokens, temperature=0.0, top_p=None, top_k=None, eos_id=None):
-        self.eval()
-        tokens = tokens.to(self.device)
-
         # TODO: top_p and top_k sampling
+        wasTraining = self.field.training
 
-        # tokens is (batch, nTokens) array of indices in the current context
-        for _ in range(nNewTokens):
-            # Crop current context if it exceeds the supported context size
-            # E.g., if LLM supports only 5 tokens, and the context size is 10
-            # then only the last 5 tokens are used as context
-            conditioningTokens = tokens[:, -self.contextLen:]
+        try:
+            self.gpt.eval()
 
-            # Get the predictions
-            with torch.no_grad():
-                logits = self(conditioningTokens)
+            tokens = tokens.to(self.device)
 
-            # Focus only on the last time step
-            # (batch, nTokens, vocabSize) becomes (batch, vocabSize)
-            logits = logits[:, -1, :]
+            # tokens is (batch, nTokens) array of indices in the current context
+            for _ in range(nNewTokens):
+                # Crop current context if it exceeds the supported context size
+                # E.g., if LLM supports only 5 tokens, and the context size is 10
+                # then only the last 5 tokens are used as context
+                conditioningTokens = tokens[:, -self.contextLen:]
 
-            # Get the idx of the vocab entry with the highest logits value
-            if temperature == 0:
-                nextToken = torch.argmax(logits, dim=-1, keepdim=True)  # (batch, 1)
-            else:
-                nextToken = torch.distributions.Categorical(logits / temperature).sample()
+                # Get the predictions
+                with torch.no_grad():
+                    logits = self.gpt(conditioningTokens)
 
-            # Append sampled index to the running sequence
-            tokens = torch.cat((tokens, nextToken), dim=1)  # (batch, n_tokens + 1)
+                # Focus only on the last time step
+                # (batch, nTokens, vocabSize) becomes (batch, vocabSize)
+                logits = logits[:, -1, :]
+
+                # Get the idx of the vocab entry with the highest logits value
+                if temperature == 0:
+                    nextToken = torch.argmax(logits, dim=-1, keepdim=True)  # (batch, 1)
+                else:
+                    nextToken = torch.distributions.Categorical(logits=logits / temperature).sample().unsqueeze(-1)
+
+                # Append sampled index to the running sequence
+                tokens = torch.cat((tokens, nextToken), dim=1)  # (batch, n_tokens + 1)
+        finally:
+            self.gpt.train(wasTraining)
 
         return tokens
-
-    def validStep(self, data):
-        X, target = data
-        X = X.to(self.device)
-        targets = target.to(self.device)
-
-        logits = self.forward(X)
-
-        totalLoss = torch.nn.functional.cross_entropy(logits.flatten(0, 1), targets.flatten())
-        return totalLoss
 
     def computeLoss(self, data) -> dict:
         """

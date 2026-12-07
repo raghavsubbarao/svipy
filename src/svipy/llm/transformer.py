@@ -69,19 +69,11 @@ class baseTransformer(torch.nn.Module):
         self.ffOut = torch.nn.Linear(embedDim, vocabSize, bias=False)
 
     def _embed(self, tokens: torch.Tensor) -> torch.Tensor:
-        _, seqLen = tokens.shape
         wordEmbeds = self.wordEmbed(tokens)
-        positionEmbeds = self.positionEmbed(torch.arange(seqLen, device=tokens.device))
+        positionEmbeds = self.positionEmbed(torch.arange(tokens.shape[1], device=tokens.device))
         h = wordEmbeds + positionEmbeds
         return self.dropout(h) if self.dropout else h
 
     def _head(self, input: torch.Tensor) -> torch.Tensor:
-        return self.ffout(self.norm(x))
-
-    def forward(self, input: torch.Tensor) -> torch.Tensor:
-        h = self._embed(input)
-        for block in self.blocks:
-            h = block(h)
-        h = self._head(h)
-        return h  # return the logits
+        return self.ffout(self.norm(input))
 

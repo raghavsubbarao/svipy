@@ -134,15 +134,16 @@ class filmTransformerBlock(diffTransformerBlock):
 class scalarConditionedDiffusionTransformer(baseTransformer, scalarConditionedNetwork):
     def __init__(self, vocabSize: int, embedDim: int, contextLen: int,
                  nHeads: int, nLayers: int, dropout: float = 0., bias:bool=False,
-                 blockClass=diffTransformerBlock,
                  positionEmbed: Optional[positionEmbedding] = None,
-                 rope: Optional[rotaryPositionEmbedding] = None):
-        super(scalarConditionedDiffusionTransformer, self).__init__(vocabSize, embedDim, contextLen,
+                 rope: Optional[rotaryPositionEmbedding] = None,
+                 filmConditioned: bool = False):
+        blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
+        super(scalarConditionedDiffusionTransformer, self).__init__(vocabSize + 1, embedDim, contextLen,
                                                                     nHeads, nLayers, dropout, bias,
                                                                     isCausal=False, expansionRatio=4,
                                                                     blockClass=blockClass, rope=rope,
                                                                     positionEmbed=positionEmbed)
-        self.filmConditioned = (blockClass==filmTransformerBlock)
+        self.filmConditioned = filmConditioned
 
     def filmDims(self) -> List[int]:
         # one entry per FiLM slot, in the order forward() consumes them

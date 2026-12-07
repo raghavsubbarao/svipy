@@ -195,7 +195,14 @@ def test_zero_init_adagn_is_identity_modulation():
     assert torch.equal(emb.combine(x, emb(torch.rand(3)), layer, 0), layer(x))
 
 
-def test_default_init_is_not_zero():
-    emb = adaNormTimeEmbedding(D, [6])
-    gamma, beta = emb(torch.rand(3))[0]
+def test_adanorm_zero_init_by_default():
+    gamma, beta = adaNormTimeEmbedding(D, [6])(torch.rand(3))[0]
+    assert (gamma == 0).all() and (beta == 0).all()
+
+
+@pytest.mark.parametrize("make", [lambda: filmTimeEmbedding(D, [6]),
+                                  lambda: adaNormTimeEmbedding(D, [6], zeroInit=False)],
+                         ids=["film_default", "adanorm_opt_out"])
+def test_random_init_is_not_zero(make):
+    gamma, beta = make()(torch.rand(3))[0]
     assert gamma.abs().sum() > 0

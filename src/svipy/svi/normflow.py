@@ -97,6 +97,7 @@ class normFlowPosterior:
         _, logDet = self.flow(u)
         return -logDet
 
+
 #################################
 #            Real NVP           #
 #################################
@@ -630,14 +631,10 @@ class UNetResidualBlock(torch.nn.Module):
     def __init__(self, c_in: int, c_out: int, kernelSize=3, c_norm=32, activation: Optional[torch.nn.Module] = None):
         super(UNetResidualBlock, self).__init__()
         self.c_norm = c_norm
-        # GroupNorm needs num_channels divisible by num_groups, which the
-        # first down stage's c_in (inDims+timeDim, e.g. 3 for RGB) generally
-        # isn't for any reasonable c_norm - clamp down to c_in itself in
-        # that case (degrades to per-channel/InstanceNorm-like behavior
-        # only for that one layer; every other stage's width is large enough
-        self.norm1 = torch.nn.GroupNorm(c_norm, c_in, affine=True)
+
+        self.norm1 = torch.nn.GroupNorm(c_norm, c_in, affine=True)  # learn affine parameters for group norm
         self.conv1 = torch.nn.Conv2d(c_in, c_out, kernelSize, padding='same')
-        self.norm2 = torch.nn.GroupNorm(c_norm, c_out, affine=False)
+        self.norm2 = torch.nn.GroupNorm(c_norm, c_out, affine=False)  # no affine parameters since we apply film/adagn
         self.conv2 = torch.nn.Conv2d(c_out, c_out, kernelSize, padding='same')
         self.skip = torch.nn.Conv2d(c_in, c_out, 1) if c_in != c_out else torch.nn.Identity()
         self.activation = activation if activation is not None else torch.nn.SiLU()
@@ -647,10 +644,6 @@ class UNetResidualBlock(torch.nn.Module):
             torch.nn.init.zeros_(self.conv2.bias)
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding, i: int):
-        # keep x as the original, untouched block input throughout - self.skip(x)
-        # below needs it at its original c_in width, so the transformed path has
-        # to live in its own variable rather than reusing/overwriting x. self.skip
-        # is always a module (Conv2d or Identity - never None), so no if/else needed.
         h = self.conv1(self.activation(self.norm1(input)))
         h = embedding.combine(h, tEmbed, self.norm2, i)
         return self.skip(input) + self.conv2(self.activation(h))
@@ -691,8 +684,7 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
     diffusion U-Nets inject time.
 
     Input spatial size must be divisible by 2**(len(channels)-1) (each
-    down stage halves it; the up path needs to land back on an integer
-    size).
+    down stage halves it; the up path needs to land back on an integer size).
     """
     def __init__(self, inDims: int, channels: List[int], kernelSize: int = 3,
                  activation: Optional[torch.nn.Module] = None):

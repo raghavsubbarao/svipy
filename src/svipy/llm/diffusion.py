@@ -139,8 +139,8 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 
-        # transformer blocks - bidirectional, since the denoiser sees the
-        # whole (partially masked) sequence at once
+        # transformer blocks - bidirectional, since the denoiser
+        # sees the whole (partially masked) sequence at once
         self.filmConditioned = filmConditioned
         blockClass = filmTransformerBlock if filmConditioned else diffTransformerBlock
         self.blocks = torch.nn.ModuleList([blockClass(embedDim, contextLength, nHeads,

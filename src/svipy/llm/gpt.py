@@ -1,6 +1,7 @@
 from typing import Optional
 
 import torch
+from torch.utils.data import DataLoader
 
 from svipy.model import baseTorchModel, baseLossTracker
 from svipy.llm.transformer import transformerBlock, baseTransformer
@@ -132,4 +133,76 @@ class gptLargeLanguageModel(baseTorchModel):
 
 
 if __name__ == "__main__":
-    pass
+    import os
+    import urllib.request
+
+    # 1. Download the dataset if it doesn't exist locally
+    url = "https://raw.githubusercontent.com/karpathy/char-rnn/master/data/tinyshakespeare/input.txt"
+    file_path = "../../../data/tiny_shakespeare.txt"
+
+    if not os.path.exists(file_path):
+        urllib.request.urlretrieve(url, file_path)
+
+    # 2. Read the text
+    with open(file_path, "r", encoding="utf-8") as f:
+        text = f.read()
+
+    print(f"Total characters: {len(text)}")
+
+    cudaavailable = torch.cuda.is_available()
+    mpsavailable = torch.backends.mps.is_available()
+    curr_device = torch.cuda.current_device()
+
+    device = torch.device("cuda" if cudaavailable else "mps" if mpsavailable else "cpu")
+    device_count = torch.cuda.device_count()
+    device_name = torch.cuda.get_device_name(0)
+
+    print(f'Cuda available: {cudaavailable}')
+    print(f'Current device: {curr_device}')
+    print(f'Device: {device}')
+    print(f'Device count: {device_count}')
+    print(f'Device name: {device_name}')
+
+    class llmDataset(torch.utils.data.Dataset):
+
+        def __init__(self, txt, maxLength, stride=1):
+            self.text = txt
+            self.chars = sorted(list(set(text)))
+            self.vocabSize = len(self.chars)
+            self.embedDim = len(self.chars)
+            self.stoi = {ch: i for i, ch in enumerate(self.chars)}
+            self.itos = {i: ch for i, ch in enumerate(self.chars)}
+
+            # Tokenize the entire text
+            self.tokenIds = torch.tensor([self.stoi[c] for c in txt], dtype=torch.long)
+
+            # Sliding window to chunk text into overlapping sequences of maxLength
+            chunks = [(torch.tensor(self.tokenIds[i:i + maxLength]),  # input
+                       torch.tensor(self.tokenIds[i + 1: i + maxLength + 1]))  # target
+                      for i in range(0, len(self.tokenIds) - maxLength, stride)]
+
+            self.__inputIds, self.__targetIds = zip(*chunks)
+
+        @property
+        def inputIds(self):
+            return self.__inputIds
+
+        @property
+        def targetIds(self):
+            return self.__targetIds
+
+        def __len__(self):
+            return len(self.inputIds)
+
+        def __getitem__(self, idx):
+            return self.inputIds[idx], self.targetIds[idx]
+
+
+    llmds = llmDataset(text, 64, 10)
+
+    network = generativePretrainedTransformer(vocabSize=llmds.vocabSize, embedDim=256, contextLen=64, nHeads=4,
+                                              nLayers=6, dropout=0.1, bias=True)
+
+    llm = gptLargeLanguageModel(network).to(device)
+    dl = DataLoader(llmds, batch_size=32, shuffle=True)
+    llm.gpt(next(iter(dl))[0].to(device))

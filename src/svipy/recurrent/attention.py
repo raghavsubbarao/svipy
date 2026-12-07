@@ -207,6 +207,8 @@ class multiHeadAttentionTorchSDP(torch.nn.Module):
 
     def forward(self, input: torch.Tensor) -> torch.Tensor:
         b, nTokens, _ = input.shape
+        if self.rope is not None:
+            assert self.rope.maxLen >= nTokens, f"RoPE length {self.rope.maxLen} less than context length {nTokens}"
 
         qkv = self.Wqkv(input)  # b X nTokens X 3*nout
         qkv = qkv.view(b, nTokens, 3, self.nHeads, self.dHead)  # b x nTokens x 3 x nHeads x dHead

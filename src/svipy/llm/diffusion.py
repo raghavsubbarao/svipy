@@ -139,7 +139,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
         self.wordEmbed = torch.nn.Embedding(vocabSize + 1, embedDim)
         self.positionEmbed = learnablePositionEmbedding(embedDim, contextLength) if positionEmbed is None else positionEmbed
         assert self.positionEmbed.nDims == embedDim
-        assert self.positionEmbed.maxLength() is None or contextLength <= self.positionEmbed.maxLength()
+        assert self.positionEmbed.maxLen() is None or contextLength <= self.positionEmbed.maxLen()
 
         self.dropout = torch.nn.Dropout(dropout) if dropout > 0 else None
 

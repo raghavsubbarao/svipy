@@ -131,7 +131,7 @@ def test_null_position_embedding_adds_nothing():
 
 # ------------------------ feature axis (_expandToMatch / combine) ------------------------
 
-from svipy.embed import timeEmbedding, adaGnTimeEmbedding, identityTimeEmbedding
+from svipy.embed import timeEmbedding, adaNormTimeEmbedding, identityTimeEmbedding
 
 
 @pytest.mark.parametrize("L, E", [(12, 16), (16, 16)], ids=["L!=E", "L==E"])
@@ -189,13 +189,13 @@ def test_zero_init_gives_zero_gamma_beta():
 
 
 def test_zero_init_adagn_is_identity_modulation():
-    emb = adaGnTimeEmbedding(D, [6], zeroInit=True)
+    emb = adaNormTimeEmbedding(D, [6], zeroInit=True)
     layer = torch.nn.Linear(4, 6)
     x = torch.rand(3, 4)
     assert torch.equal(emb.combine(x, emb(torch.rand(3)), layer, 0), layer(x))
 
 
 def test_default_init_is_not_zero():
-    emb = adaGnTimeEmbedding(D, [6])
+    emb = adaNormTimeEmbedding(D, [6])
     gamma, beta = emb(torch.rand(3))[0]
     assert gamma.abs().sum() > 0

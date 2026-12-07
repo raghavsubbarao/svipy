@@ -34,7 +34,7 @@ from svipy.embed import (
     identityTimeEmbedding,
     fourierTimeEmbedding,
     filmTimeEmbedding,
-    adaGnTimeEmbedding,
+    adaNormTimeEmbedding,
     scalarConditionedNetwork,
     timeConditionedField,
 )

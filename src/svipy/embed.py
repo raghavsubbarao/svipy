@@ -200,7 +200,7 @@ class filmTimeEmbedding(timeEmbedding):
         return gamma * out + beta
 
 
-class adaGnTimeEmbedding(filmTimeEmbedding):
+class adaNormTimeEmbedding(filmTimeEmbedding):
     """
     FiLM parameterised around the identity: (1 + gamma) * out + beta. Pair
     with zeroInit=True so every modulated layer starts unconditioned. Applies
@@ -210,9 +210,9 @@ class adaGnTimeEmbedding(filmTimeEmbedding):
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None,
-                 zeroInit: bool = False):
-        super(adaGnTimeEmbedding, self).__init__(nDims, dims,
-                                                 hiddenDims, activation, zeroInit)
+                 zeroInit: bool = True):
+        super(adaNormTimeEmbedding, self).__init__(nDims, dims,
+                                                   hiddenDims, activation, zeroInit)
 
     @staticmethod
     def _modulate(out: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:

@@ -3,7 +3,7 @@ import torch
 
 from svipy.model import baseTorchModel
 from svipy.embed import (timeEmbedding, scalarConditionedNetwork, timeConditionedField,
-                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, adaGnTimeEmbedding)
+                         positionEmbedding, learnablePositionEmbedding, nullTimeEmbedding, adaNormTimeEmbedding)
 from svipy.svi.diffusion import noiseSchedule
 from svipy.llm.transformer import transformerBlock
 
@@ -75,7 +75,6 @@ class maskedDiscretePath(torch.nn.Module):
     def _expand(t, x):
         assert t.dim() == 1 and t.shape[0] == x.shape[0]
         return t.view(t.shape[0], *([1] * (x.dim() - 1)))
-
 
 
 class diffTransformerBlock(transformerBlock):
@@ -159,7 +158,7 @@ class scalarConditionedDiffusionTransformer(scalarConditionedNetwork):
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
         if self.filmConditioned:
-            return isinstance(embedding, adaGnTimeEmbedding)
+            return isinstance(embedding, adaNormTimeEmbedding)
         else:
             return isinstance(embedding, nullTimeEmbedding)
 

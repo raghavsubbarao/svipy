@@ -12,7 +12,7 @@ import pytest
 import torch
 
 from svipy.embed import (timeConditionedField, nullTimeEmbedding, filmTimeEmbedding,
-                         adaGnTimeEmbedding)
+                         adaNormTimeEmbedding)
 from svipy.llm.transformer import transformerBlock
 from svipy.llm.diffusion import (diffTransformerBlock, filmTransformerBlock,
                                  scalarConditionedDiffusionTransformer)
@@ -31,7 +31,7 @@ def makeNet(L, film):
 
 def makeFilmField(L, zeroInit=True):
     net = makeNet(L, film=True)
-    return timeConditionedField(net, adaGnTimeEmbedding(8, net.filmDims(), zeroInit=zeroInit))
+    return timeConditionedField(net, adaNormTimeEmbedding(8, net.filmDims(), zeroInit=zeroInit))
 
 
 # ------------------------ blocks ------------------------
@@ -69,11 +69,11 @@ def test_film_dims_rejected_without_film():
 def test_supported_embeddings():
     film, null = makeNet(10, film=True), makeNet(10, film=False)
     dims = film.filmDims()
-    assert film.supportsEmbedding(adaGnTimeEmbedding(8, dims))
+    assert film.supportsEmbedding(adaNormTimeEmbedding(8, dims))
     assert not film.supportsEmbedding(filmTimeEmbedding(8, dims))   # gamma ~ 0 at init
     assert not film.supportsEmbedding(nullTimeEmbedding())
     assert null.supportsEmbedding(nullTimeEmbedding())
-    assert not null.supportsEmbedding(adaGnTimeEmbedding(8, dims))
+    assert not null.supportsEmbedding(adaNormTimeEmbedding(8, dims))
 
 
 # ------------------------ FiLM forward ------------------------

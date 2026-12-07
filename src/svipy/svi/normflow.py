@@ -9,7 +9,7 @@ from torchdiffeq import odeint_adjoint, odeint
 
 from svipy.model import baseTorchModel
 from svipy.recurrent.attention import multiHeadAttentionTorchSDP
-from svipy.embed import (timeEmbedding, filmTimeEmbedding, adaGnTimeEmbedding,
+from svipy.embed import (timeEmbedding, filmTimeEmbedding, adaNormTimeEmbedding,
                          scalarConditionedNetwork, timeConditionedField)
 
 #################################
@@ -754,7 +754,7 @@ class scalarConditionedNetworkUNetResidual(scalarConditionedNetwork):
         return self._filmDims
 
     def supportsEmbedding(self, embedding: timeEmbedding) -> bool:
-        return isinstance(embedding, (filmTimeEmbedding, adaGnTimeEmbedding))
+        return isinstance(embedding, (filmTimeEmbedding, adaNormTimeEmbedding))
 
     def forward(self, input: torch.Tensor, tEmbed: torch.Tensor, embedding: timeEmbedding) -> torch.Tensor:
         skips = []

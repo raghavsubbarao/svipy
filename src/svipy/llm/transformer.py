@@ -1,6 +1,5 @@
 import torch
 from svipy.recurrent.attention import multiHeadAttentionTorchSDP
-from svipy.embed import timeEmbedding
 
 class transformerBlock(torch.nn.Module):
 

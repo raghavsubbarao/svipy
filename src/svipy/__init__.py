@@ -30,6 +30,7 @@ from svipy.svi.vae import (
 
 from svipy.embed import (
     timeEmbedding,
+    concatTimeEmbedding,
     identityTimeEmbedding,
     fourierTimeEmbedding,
     filmTimeEmbedding,

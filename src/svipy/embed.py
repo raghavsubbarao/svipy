@@ -48,13 +48,18 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
     is encoded in the combine function.
     """
     @abc.abstractmethod
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int,
+                featureDim: int = 1) -> torch.Tensor:
         """
         :param input: the input tensor
         :param tEmbed: the time embedding tensor
         :param layer: the layer to apply
         :param i: index of the time embeddings to apply.
                   generally corresponds to the layer
+        :param featureDim: the feature/channel axis of input (and of layer's
+                  output). 1 for channels-first data - (B, k) or (B, C, H, W)
+                  as used by MLPs/CNNs/UNets; -1 for channels-last sequences
+                  (B, L, E) as used by transformers
         :return:
         """
         pass
@@ -64,15 +69,25 @@ class timeEmbedding(torch.nn.Module, abc.ABC):
         pass
 
     @staticmethod
-    def _expandToMatch(t: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    def _expandToMatch(t: torch.Tensor, target: torch.Tensor, featureDim: int = 1) -> torch.Tensor:
         """
         t: (leadDim, k) - a per-example (leadDim=B) or shared (leadDim=1) tensor.
-            Pads trailing singleton dims and expands so it broadcasts against a
-            spatial x of shape (B, k, *spatial); a no-op for flat x (B, k).
+            Moves k onto target's featureDim and expands every other non-batch
+            axis to target's size, so the result can be concatenated with or
+            broadcast against target along featureDim:
+              featureDim=1:  (B, k) -> (B, k, *spatial)   for (B, C, *spatial)
+              featureDim=-1: (B, k) -> (B, L, k)          for (B, L, E)
+            A no-op for flat targets (B, k).
         """
-        if target.dim() > 2:
-            t = t.view(*t.shape, *([1] * (target.dim() - 2))).expand(-1, -1, *target.shape[2:])
-        return t
+        if target.dim() == 2:
+            return t
+        featureDim = featureDim % target.dim()
+        assert featureDim != 0, "featureDim cannot be the batch axis"
+        shape = [1] * target.dim()
+        shape[0], shape[featureDim] = t.shape
+        sizes = list(target.shape)
+        sizes[0], sizes[featureDim] = -1, -1    # keep t's batch and feature sizes
+        return t.view(shape).expand(sizes)
 
 
 class nullTimeEmbedding(timeEmbedding):
@@ -82,31 +97,37 @@ class nullTimeEmbedding(timeEmbedding):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
 
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int,
+                featureDim: int = 1) -> torch.Tensor:
         return layer(input)
 
 
-class identityTimeEmbedding(timeEmbedding):
+class concatTimeEmbedding(timeEmbedding, abc.ABC):
+    """
+    Time enters only at the first layer, concatenated to the input along the
+    feature axis - so that layer must be built tEmbed-width wider (timeDim).
+    Subclasses only decide what the embedded time looks like (forward).
+    Not usable with fixed-width residual networks such as transformers.
+    """
+    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int,
+                featureDim: int = 1) -> torch.Tensor:
+        if i == 0:
+            # only the first layer takes the time as an input
+            tEmbed = self._expandToMatch(tEmbed, input, featureDim)
+            return layer(torch.cat([input, tEmbed], dim=featureDim))
+        else:
+            return layer(input)
+
+
+class identityTimeEmbedding(concatTimeEmbedding):
     def __init__(self):
         super(identityTimeEmbedding, self).__init__()
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         return t.reshape(-1, 1)   # (B, dim)
 
-    def combine(self, input: torch.Tensor, tEmbed: torch.Tensor, layer: torch.nn.Module, i: int) -> torch.Tensor:
-        if i == 0:
-            # only the first layer takes the time as an input
-            tEmbed = self._expandToMatch(tEmbed, input)
 
-            # feature axis for flat inputs (dim=2),
-            # channel axis for spatial input (dim > 2)
-            dim = 1
-            return layer(torch.cat([input, tEmbed], dim=dim))
-        else:
-            return layer(input)
-
-
-class fourierTimeEmbedding(timeEmbedding):
+class fourierTimeEmbedding(concatTimeEmbedding):
     def __init__(self, nDims: int):
         super().__init__()
         self.nDims = nDims
@@ -115,18 +136,6 @@ class fourierTimeEmbedding(timeEmbedding):
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         # (B,) or scalar/shared t -> (B, nDims) or (1, nDims)
         return sinusoidalFeatures(t, self.frequencies)
-
-    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int) -> torch.Tensor:
-        if i == 0:
-            # only the first layer takes the time as an input
-            tEmbed = self._expandToMatch(tEmbed, input)
-
-            # feature axis for flat inputs (dim=2),
-            # channel axis for spatial input (dim > 2)
-            dim = 1
-            return layer(torch.cat([input, tEmbed], dim=dim))
-        else:
-            return layer(input)
 
 
 class filmTimeEmbedding(timeEmbedding):
@@ -138,10 +147,16 @@ class filmTimeEmbedding(timeEmbedding):
     """
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
-                 activation: Optional[torch.nn.Module] = None):
+                 activation: Optional[torch.nn.Module] = None,
+                 zeroInit: bool = False):
         # dims: the output width of every FiLM-able layer, in order -
         #       i.e. exactly network.filmDims() for whichever network
         #       this pairs. One (gamma, beta) pair gets produced per entry
+        # zeroInit: zero the output layer so every gamma and beta starts at 0.
+        #       Meant for adaGnTimeEmbedding, where (1 + gamma) * out + beta
+        #       is then the identity at init (DiT's adaLN-Zero) and each
+        #       modulated layer starts out as its unconditioned counterpart.
+        #       With plain FiLM it would zero every modulated layer instead
         super().__init__()
         self.nDims = nDims
         self.dims = dims
@@ -158,6 +173,10 @@ class filmTimeEmbedding(timeEmbedding):
                                             for d_in, d_out in zip(dims[:-1], dims[1:])])
             self.out = torch.nn.Linear(hiddenDims[-1], 2 * sum(self.dims))
 
+        if zeroInit:
+            torch.nn.init.zeros_(self.out.weight)
+            torch.nn.init.zeros_(self.out.bias)
+
     def forward(self, t: torch.Tensor) -> List[Tuple[torch.Tensor, torch.Tensor]]:
         h = sinusoidalFeatures(t, self.frequencies)  # (B, nDims) or (1, nDims)
         for layer in self.net:
@@ -168,26 +187,35 @@ class filmTimeEmbedding(timeEmbedding):
         betas = [c[..., d:] for c, d in zip(chunks, self.dims)]
         return list(zip(gammas, betas))  # one (gamma_i, beta_i) pair per layer, indexable by i
 
-    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int):
+    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int,
+                featureDim: int = 1):
         gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
         out = layer(input)
-        gamma = self._expandToMatch(gamma, out)
-        beta = self._expandToMatch(beta, out)
+        gamma = self._expandToMatch(gamma, out, featureDim)
+        beta = self._expandToMatch(beta, out, featureDim)
+        return self._modulate(out, gamma, beta)
+
+    @staticmethod
+    def _modulate(out: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
         return gamma * out + beta
 
 
 class adaGnTimeEmbedding(filmTimeEmbedding):
+    """
+    FiLM parameterised around the identity: (1 + gamma) * out + beta. Pair
+    with zeroInit=True so every modulated layer starts unconditioned. Applies
+    to any normalisation without its own affine (GroupNorm in the UNet,
+    LayerNorm in the diffusion transformer - adaLN).
+    """
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
-                 activation: Optional[torch.nn.Module] = None):
+                 activation: Optional[torch.nn.Module] = None,
+                 zeroInit: bool = False):
         super(adaGnTimeEmbedding, self).__init__(nDims, dims,
-                                                 hiddenDims, activation)
+                                                 hiddenDims, activation, zeroInit)
 
-    def combine(self, input: torch.Tensor, tEmbed, layer: torch.nn.Module, i: int):
-        gamma, beta = tEmbed[i]  # each (leadingDim, d_i)
-        out = layer(input)
-        gamma = self._expandToMatch(gamma, out)
-        beta = self._expandToMatch(beta, out)
+    @staticmethod
+    def _modulate(out: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
         return (1 + gamma) * out + beta
 
 

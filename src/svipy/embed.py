@@ -352,6 +352,7 @@ class rotaryPositionEmbedding(torch.nn.Module):
         super(rotaryPositionEmbedding, self).__init__()
 
         assert nDims % 2 == 0
+        self.nDims = nDims
         self.maxLen = maxLength
         angles = torch.arange(maxLength)[:, None] * sinusoidalFrequencies(nDims, base)
 

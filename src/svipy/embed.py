@@ -378,3 +378,12 @@ class rotaryPositionEmbedding(torch.nn.Module):
         cos, sin = self.cos[positions].to(input.dtype), self.sin[positions].to(input.dtype)
         x1, x2 = input.chunk(2, dim=-1)
         return torch.cat([x1 * cos - x2 * sin, x1 * sin + x2 * cos], dim=-1)
+
+if __name__ == "__main__":
+    from tqdm.auto import tqdm
+    import time
+
+    pbar = tqdm(range(100))
+    for p in pbar:
+        time.sleep(0.1)
+        pbar.set_postfix({'val': p})

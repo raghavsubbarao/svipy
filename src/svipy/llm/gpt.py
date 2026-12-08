@@ -5,6 +5,7 @@ from torch.utils.data import DataLoader
 
 from svipy.model import baseTorchModel, baseLossTracker
 from svipy.llm.transformer import transformerBlock, baseTransformer
+from svipy.llm.sampling import filterLogits
 from svipy.embed import (positionEmbedding, learnablePositionEmbedding, rotaryPositionEmbedding)
 
 GPT2_SMALL_124M_CONFIG = {"vocabSize": 50257,     # Vocabulary size
@@ -76,7 +77,21 @@ class gptLargeLanguageModel(baseTorchModel):
 
     @torch.no_grad()
     def generateText(self, tokens, nNewTokens, temperature=0.0, top_p=None, top_k=None, eos_id=None):
-        # TODO: top_p and top_k sampling
+        """
+        Autoregressive generation.
+        :param tokens: (B, nTokens) prompt token ids
+        :param nNewTokens: number of tokens to append
+        :param temperature: 0 => greedy (argmax); otherwise sample from
+                 softmax(logits / temperature), restricted by top_p / top_k
+        :param top_p: nucleus sampling - keep the smallest set of tokens with
+                 total probability >= top_p. Takes precedence over top_k
+        :param top_k: keep only the top_k most likely tokens (used when top_p is None)
+        :param eos_id: not implemented yet
+        :return: (B, nTokens + nNewTokens) token ids
+        """
+        if eos_id is not None:
+            raise NotImplementedError("eos_id stopping is not implemented")
+
         wasTraining = self.gpt.training
 
         try:
@@ -98,11 +113,13 @@ class gptLargeLanguageModel(baseTorchModel):
                 # (batch, nTokens, vocabSize) becomes (batch, vocabSize)
                 logits = logits[:, -1, :]
 
-                # Get the idx of the vocab entry with the highest logits value
                 if temperature == 0:
+                    # greedy: the filters never remove the argmax, so they are irrelevant here
                     nextToken = torch.argmax(logits, dim=-1, keepdim=True)  # (batch, 1)
                 else:
-                    nextToken = torch.distributions.Categorical(logits=logits / temperature).sample().unsqueeze(-1)
+                    # temperature first, then top_p / top_k on the tempered distribution
+                    logits = filterLogits(logits / temperature, topP=top_p, topK=top_k)
+                    nextToken = torch.distributions.Categorical(logits=logits).sample().unsqueeze(-1)
 
                 # Append sampled index to the running sequence
                 tokens = torch.cat((tokens, nextToken), dim=1)  # (batch, n_tokens + 1)

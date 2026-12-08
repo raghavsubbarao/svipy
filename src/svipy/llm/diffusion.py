@@ -64,7 +64,7 @@ class maskedDiscretePath(torch.nn.Module):
             xt = torch.where(protect, xData, xt)
         return xt, (xt == self.maskIndex)
 
-    def revealProbability(self, s: torch.Tensor, t: torch.Tensor):
+    def revealProbability(self, s: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         assert (s <= t).all()
         alpha_s, alpha_t = self.schedule.alpha(s), self.schedule.alpha(t)
         return (alpha_s - alpha_t) / (1. - alpha_t)
@@ -241,7 +241,7 @@ class maskedDiffusionLMSampler(torch.nn.Module):
                      uncertain positions until more context is visible,
                      which usually gives better samples at a given nSteps.
     """
-    UNMASKING = ('random', 'confidence')
+    UNMASKING = ('exact', 'random', 'confidence')
 
     def __init__(self, path: maskedDiscretePath,
                  scoreField: timeConditionedField, unmasking: str = 'random'):
@@ -251,23 +251,24 @@ class maskedDiffusionLMSampler(torch.nn.Module):
         self.path = path
         self.unmasking = unmasking
 
-    def _step(self, xt: torch.Tensor, revealProb, t: torch.Tensor) -> torch.Tensor:
+    def _step(self, xt: torch.Tensor, revealProb: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         logits = self.field(xt, t)   # B x T x V
         dist = torch.distributions.Categorical(logits=logits)
         sampleTokens = dist.sample()   # B x T
         masked = xt == self.path.maskIndex
 
-        if self.unmasking == 'random':
+        if self.unmasking == 'exact':
             revealMask = torch.rand(xt.shape, device=xt.device) < revealProb
         else:
             confidence = dist.probs.gather(-1, sampleTokens.unsqueeze(-1)).squeeze(-1)   # B x T
-            revealMask = self._confidenceRevealMask(masked, confidence, revealProb)
+            scores = confidence if self.unmasking == 'confidence' else torch.rand_like(confidence)
+            revealMask = self._confidenceRevealMask(masked, scores, revealProb)
 
         xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
         return torch.where(masked, xSample, xt)
 
     @staticmethod
-    def _confidenceRevealMask(masked: torch.Tensor, confidence: torch.Tensor, revealProb) -> torch.Tensor:
+    def _confidenceRevealMask(masked: torch.Tensor, confidence: torch.Tensor, revealProb: torch.Tensor) -> torch.Tensor:
         """
         Reveal, in each row, the nReveal masked positions with the highest
         confidence. nReveal matches the random sampler in expectation:

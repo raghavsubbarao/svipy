@@ -252,23 +252,40 @@ class maskedDiffusionLMSampler(torch.nn.Module):
         self.unmasking = unmasking
 
     def _step(self, xt: torch.Tensor, revealProb: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        masked = (xt == self.path.maskIndex)  # tokens to be unmasked
+
+        if self.unmasking == 'exact':
+            revealMask = masked & (torch.rand(xt.shape, device=xt.device) < revealProb)
+            if not revealMask.any():
+                # nothing to do - return
+                return xt
+        else:
+            nReveal = self._revealCounts(masked, revealProb)
+            if not (nReveal > 0).any():
+                # nothing to do
+                return xt
+
         logits = self.field(xt, t)   # B x T x V
         dist = torch.distributions.Categorical(logits=logits)
         sampleTokens = dist.sample()   # B x T
-        masked = xt == self.path.maskIndex
 
-        if self.unmasking == 'exact':
-            revealMask = torch.rand(xt.shape, device=xt.device) < revealProb
-        else:
-            confidence = dist.probs.gather(-1, sampleTokens.unsqueeze(-1)).squeeze(-1)   # B x T
-            scores = confidence if self.unmasking == 'confidence' else torch.rand_like(confidence)
-            revealMask = self._confidenceRevealMask(masked, scores, revealProb)
+        if self.unmasking != 'exact':
+            if self.unmasking == 'confidence':
+                scores = dist.probs.gather(-1, sampleTokens.unsqueeze(-1)).squeeze(-1)
+            else:
+                scores = torch.rand(xt.shape, device=xt.device)
+            revealMask = self._topScoresMask(masked, scores, nReveal)
 
-        xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
-        return torch.where(masked, xSample, xt)
+        # xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
+        return torch.where(revealMask, sampleTokens, xt)
 
     @staticmethod
-    def _confidenceRevealMask(masked: torch.Tensor, confidence: torch.Tensor, revealProb: torch.Tensor) -> torch.Tensor:
+    def _revealCounts(masked: torch.Tensor, revealProb: torch.Tensor) -> torch.Tensor:
+        expected = masked.sum(dim=-1).to(revealProb.dtype) * revealProb  # (B,)
+        return torch.floor(expected + torch.rand_like(expected))  # (B,)
+
+    @staticmethod
+    def _topScoresMask(masked: torch.Tensor, confidence: torch.Tensor, nReveal: torch.Tensor) -> torch.Tensor:
         """
         Reveal, in each row, the nReveal masked positions with the highest
         confidence. nReveal matches the random sampler in expectation:
@@ -279,9 +296,6 @@ class maskedDiffusionLMSampler(torch.nn.Module):
         :param revealProb: scalar reveal probability for this step
         :return: (B, L) bool, positions to reveal (a subset of masked)
         """
-        expected = masked.sum(dim=-1).to(confidence.dtype) * revealProb          # (B,)
-        nReveal = torch.floor(expected + torch.rand_like(expected))              # (B,)
-
         # rank masked positions by confidence; unmasked ones go last
         score = confidence.masked_fill(~masked, float('-inf'))
         rank = score.argsort(dim=-1, descending=True).argsort(dim=-1)            # (B, L): 0 = most confident

@@ -190,24 +190,112 @@ def test_confidence_reveal_count_matches_path(confSampler, path, s):
     assert frac == pytest.approx(expected, abs=0.01)
 
 
-def test_confidence_mask_picks_most_confident():
+# ------------------------ count rule and ranking (static helpers) ------------------------
+
+def test_top_scores_mask_picks_highest_masked():
     masked = torch.tensor([[True, True, False, True, True]])
-    confidence = torch.tensor([[0.1, 0.9, 1.0, 0.5, 0.3]])
-    # revealProb 0.5 of 4 masked -> exactly 2 (no fractional part to round)
-    mask = maskedDiffusionLMSampler._confidenceRevealMask(masked, confidence, torch.tensor(0.5))
+    scores = torch.tensor([[0.1, 0.9, 1.0, 0.5, 0.3]])
+    mask = maskedDiffusionLMSampler._topScoresMask(masked, scores, torch.tensor([2.]))
     assert mask.tolist() == [[False, True, False, True, False]]   # never the unmasked position 2
 
 
-def test_confidence_mask_reveals_all_at_final_step():
+def test_top_scores_mask_per_row_counts():
+    masked = torch.ones(3, 6, dtype=torch.bool)
+    mask = maskedDiffusionLMSampler._topScoresMask(masked, torch.rand(3, 6), torch.tensor([0., 2., 6.]))
+    assert mask.sum(-1).tolist() == [0, 2, 6]
+
+
+def test_reveal_counts_all_at_final_step():
     masked = torch.rand(8, 20) < 0.5
-    mask = maskedDiffusionLMSampler._confidenceRevealMask(masked, torch.rand(8, 20), torch.tensor(1.))
-    assert torch.equal(mask, masked)
+    counts = maskedDiffusionLMSampler._revealCounts(masked, torch.tensor(1.))
+    assert torch.equal(counts, masked.sum(-1).float())
 
 
-def test_confidence_mask_stochastic_rounding_is_unbiased():
+def test_reveal_counts_zero_prob():
+    masked = torch.ones(4, 10, dtype=torch.bool)
+    assert (maskedDiffusionLMSampler._revealCounts(masked, torch.tensor(0.)) == 0).all()
+
+
+def test_reveal_counts_stochastic_rounding_is_unbiased():
     masked = torch.ones(20000, 3, dtype=torch.bool)
-    mask = maskedDiffusionLMSampler._confidenceRevealMask(masked, torch.rand(20000, 3), torch.tensor(0.5))
-    assert mask.sum(-1).float().mean().item() == pytest.approx(1.5, abs=0.02)   # 3 * 0.5
+    counts = maskedDiffusionLMSampler._revealCounts(masked, torch.tensor(0.5))
+    assert set(counts.unique().tolist()) <= {1., 2.}                     # floor or ceil of 1.5
+    assert counts.mean().item() == pytest.approx(1.5, abs=0.02)
+
+
+# ------------------------ every unmasking mode ------------------------
+
+MODES = maskedDiffusionLMSampler.UNMASKING
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("nSteps", [1, 16, 300])
+def test_all_modes_finish_and_keep_prompt(path, field, start, mode, nSteps):
+    out = maskedDiffusionLMSampler(path, field, unmasking=mode).interpolate(start, 0., 1., nSteps)
+    assert not (out == path.maskIndex).any()
+    assert torch.equal(out[:, :NPROMPT], start[:, :NPROMPT])
+
+
+@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("s", [0.2, 0.6])
+def test_all_modes_reveal_fraction_matches_path(path, field, mode, s):
+    x = torch.full((2000, L), path.maskIndex)
+    out = maskedDiffusionLMSampler(path, field, unmasking=mode).interpolate(x, s, 1., 1)
+    frac = (out != path.maskIndex).float().mean().item()
+    expected = path.revealProbability(torch.tensor(s), torch.tensor(1.)).item()
+    assert frac == pytest.approx(expected, abs=0.01)
+
+
+def test_count_spread_exact_vs_fixed(path, field):
+    # exact: Binomial count per row; random/confidence: floor/ceil of the mean
+    x = torch.full((2000, L), path.maskIndex)
+    counts = {}
+    for mode in MODES:
+        out = maskedDiffusionLMSampler(path, field, unmasking=mode).interpolate(x, 0.5, 1., 1)
+        counts[mode] = (out != path.maskIndex).sum(-1).float()
+    assert counts['exact'].std() > 2.                       # Binomial(32, 0.5) has std ~2.8
+    assert counts['random'].max() - counts['random'].min() <= 1
+    assert counts['confidence'].max() - counts['confidence'].min() <= 1
+
+
+# ------------------------ skipping steps that reveal nothing ------------------------
+
+def countForwardCalls(field):
+    calls = []
+    handle = field.register_forward_hook(lambda mod, args, out: calls.append(1))
+    return calls, handle
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_step_revealing_nothing_skips_network(path, field, start, mode):
+    sampler = maskedDiffusionLMSampler(path, field, unmasking=mode)
+    calls, handle = countForwardCalls(field)
+    with torch.no_grad():
+        out = sampler._step(start, torch.tensor(0.), torch.tensor(0.5))
+    handle.remove()
+    assert torch.equal(out, start) and not calls
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_fully_revealed_input_skips_network(path, field, mode):
+    sampler = maskedDiffusionLMSampler(path, field, unmasking=mode)
+    x = torch.randint(0, V, (B, L))
+    calls, handle = countForwardCalls(field)
+    out = sampler.interpolate(x, 0., 1., 10)
+    handle.remove()
+    assert torch.equal(out, x) and not calls
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_many_steps_call_network_fewer_times_than_steps(path, field, mode):
+    # 1000 steps for L=32 positions per row: most steps reveal nothing
+    sampler = maskedDiffusionLMSampler(path, field, unmasking=mode)
+    x = torch.full((1, L), path.maskIndex)
+    calls, handle = countForwardCalls(field)
+    out = sampler.interpolate(x, 0., 1., 1000)
+    handle.remove()
+    assert not (out == path.maskIndex).any()
+    assert 0 < len(calls) <= L                     # at most one call per revealed position
 
 
 def test_random_unmasking_is_default(sampler):

@@ -147,3 +147,68 @@ def test_no_autograd_graph(sampler, field, start):
     sampler.interpolate(start, 0., 1., 4)
     handle.remove()
     assert calls and not any(calls)
+
+
+# ------------------------ confidence-ordered unmasking ------------------------
+
+@pytest.fixture
+def confSampler(path, field):
+    return maskedDiffusionLMSampler(path, field, unmasking='confidence')
+
+
+def test_unknown_unmasking_rejected(path, field):
+    with pytest.raises(AssertionError):
+        maskedDiffusionLMSampler(path, field, unmasking='greedy')
+
+
+@pytest.mark.parametrize("nSteps", [1, 3, 16, 100])
+def test_confidence_no_masks_remain(confSampler, path, start, nSteps):
+    out = confSampler.interpolate(start, 0., 1., nSteps)
+    assert not (out == path.maskIndex).any()
+    assert ((out >= 0) & (out < V)).all()
+
+
+def test_confidence_prompt_preserved(confSampler, start):
+    out = confSampler.interpolate(start, 0., 1., 8)
+    assert torch.equal(out[:, :NPROMPT], start[:, :NPROMPT])
+
+
+def test_confidence_revealed_tokens_never_change(confSampler, path, start):
+    mid = confSampler.interpolate(start, 0.5, 1., 4)
+    revealed = mid != path.maskIndex
+    out = confSampler.interpolate(mid, 0., 0.5, 4)
+    assert torch.equal(out[revealed], mid[revealed])
+
+
+@pytest.mark.parametrize("s", [0.2, 0.6, 0.9])
+def test_confidence_reveal_count_matches_path(confSampler, path, s):
+    # same expected number of reveals per step as the random sampler
+    x = torch.full((2000, L), path.maskIndex)
+    out = confSampler.interpolate(x, s, 1., 1)
+    frac = (out != path.maskIndex).float().mean().item()
+    expected = path.revealProbability(torch.tensor(s), torch.tensor(1.)).item()
+    assert frac == pytest.approx(expected, abs=0.01)
+
+
+def test_confidence_mask_picks_most_confident():
+    masked = torch.tensor([[True, True, False, True, True]])
+    confidence = torch.tensor([[0.1, 0.9, 1.0, 0.5, 0.3]])
+    # revealProb 0.5 of 4 masked -> exactly 2 (no fractional part to round)
+    mask = maskedDiffusionLMSampler._confidenceRevealMask(masked, confidence, torch.tensor(0.5))
+    assert mask.tolist() == [[False, True, False, True, False]]   # never the unmasked position 2
+
+
+def test_confidence_mask_reveals_all_at_final_step():
+    masked = torch.rand(8, 20) < 0.5
+    mask = maskedDiffusionLMSampler._confidenceRevealMask(masked, torch.rand(8, 20), torch.tensor(1.))
+    assert torch.equal(mask, masked)
+
+
+def test_confidence_mask_stochastic_rounding_is_unbiased():
+    masked = torch.ones(20000, 3, dtype=torch.bool)
+    mask = maskedDiffusionLMSampler._confidenceRevealMask(masked, torch.rand(20000, 3), torch.tensor(0.5))
+    assert mask.sum(-1).float().mean().item() == pytest.approx(1.5, abs=0.02)   # 3 * 0.5
+
+
+def test_random_unmasking_is_default(sampler):
+    assert sampler.unmasking == 'random'

@@ -224,20 +224,67 @@ class maskedDiffusionLM(baseTorchModel):
 
 
 class maskedDiffusionLMSampler(torch.nn.Module):
+    """
+    Reverse (unmasking) sampler for maskedDiffusionLM. Each step from time
+    t_i to t_{i+1} < t_i samples a token for every masked position from the
+    denoiser and reveals some of them; revealed tokens never change again.
+
+    unmasking:
+      'random'     - each masked position is revealed independently with
+                     the path's reveal probability (alpha_s - alpha_t) /
+                     (1 - alpha_t). This is the exact reverse process.
+      'confidence' - the same expected number of positions is revealed per
+                     row, but they are the positions whose sampled token the
+                     model gives the highest probability (MaskGIT-style
+                     ordering). Not the exact reverse process, so it does
+                     not sample the model's distribution, but it delays the
+                     uncertain positions until more context is visible,
+                     which usually gives better samples at a given nSteps.
+    """
+    UNMASKING = ('random', 'confidence')
+
     def __init__(self, path: maskedDiscretePath,
-                 scoreField: timeConditionedField):
+                 scoreField: timeConditionedField, unmasking: str = 'random'):
         super(maskedDiffusionLMSampler, self).__init__()
+        assert unmasking in self.UNMASKING, f"unmasking must be one of {self.UNMASKING}, got {unmasking!r}"
         self.field = scoreField
         self.path = path
+        self.unmasking = unmasking
 
     def _step(self, xt: torch.Tensor, revealProb, t: torch.Tensor) -> torch.Tensor:
         logits = self.field(xt, t)   # B x T x V
-        sampleTokens = torch.distributions.Categorical(logits=logits).sample()
+        dist = torch.distributions.Categorical(logits=logits)
+        sampleTokens = dist.sample()   # B x T
+        masked = xt == self.path.maskIndex
 
-        revealMask = torch.rand(xt.shape, device=xt.device) < revealProb
+        if self.unmasking == 'random':
+            revealMask = torch.rand(xt.shape, device=xt.device) < revealProb
+        else:
+            confidence = dist.probs.gather(-1, sampleTokens.unsqueeze(-1)).squeeze(-1)   # B x T
+            revealMask = self._confidenceRevealMask(masked, confidence, revealProb)
 
         xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
-        return torch.where(xt != self.path.maskIndex, xt, xSample)
+        return torch.where(masked, xSample, xt)
+
+    @staticmethod
+    def _confidenceRevealMask(masked: torch.Tensor, confidence: torch.Tensor, revealProb) -> torch.Tensor:
+        """
+        Reveal, in each row, the nReveal masked positions with the highest
+        confidence. nReveal matches the random sampler in expectation:
+        nMasked * revealProb, stochastically rounded so fractional counts are
+        not systematically lost (and exactly nMasked when revealProb == 1).
+        :param masked: (B, L) bool, positions still masked
+        :param confidence: (B, L) probability of each position's sampled token
+        :param revealProb: scalar reveal probability for this step
+        :return: (B, L) bool, positions to reveal (a subset of masked)
+        """
+        expected = masked.sum(dim=-1).to(confidence.dtype) * revealProb          # (B,)
+        nReveal = torch.floor(expected + torch.rand_like(expected))              # (B,)
+
+        # rank masked positions by confidence; unmasked ones go last
+        score = confidence.masked_fill(~masked, float('-inf'))
+        rank = score.argsort(dim=-1, descending=True).argsort(dim=-1)            # (B, L): 0 = most confident
+        return masked & (rank < nReveal.unsqueeze(-1))
 
     @torch.no_grad()
     def interpolate(self, xt: torch.Tensor, s: float, t: float,

@@ -152,3 +152,54 @@ def test_generation_builds_no_graph(model):
     model.gpt.train()
     out = model.generateText(torch.randint(0, V, (B, 3)), 3, temperature=1.0)
     assert not out.requires_grad
+
+
+# ------------------------ top_p / top_k generation ------------------------
+
+def _fixedLogitsModel(model, probs):
+    """make the GPT output the same next-token distribution everywhere"""
+    with torch.no_grad():
+        model.gpt.ffOut.weight.zero_()
+        model.gpt.ffOut.bias = torch.nn.Parameter(torch.log(probs))
+    return model
+
+
+def _probs():
+    p = torch.full((V,), 0.01)
+    p[3], p[11], p[20] = 0.5, 0.2, 0.1     # after normalising: 0.467, 0.187, 0.093 (cum 0.748), tail 0.0093 each
+    return p / p.sum()
+
+
+def test_top_k_generation_only_emits_top_tokens(model):
+    _fixedLogitsModel(model, _probs())
+    out = model.generateText(torch.randint(0, V, (64, 2)), 10, temperature=1.0, top_k=2)
+    assert set(out[:, 2:].unique().tolist()) <= {3, 11}
+
+
+def test_top_p_generation_only_emits_nucleus(model):
+    _fixedLogitsModel(model, _probs())
+    out = model.generateText(torch.randint(0, V, (64, 2)), 10, temperature=1.0, top_p=0.7)
+    assert set(out[:, 2:].unique().tolist()) <= {3, 11, 20}
+
+
+def test_top_p_takes_precedence_over_top_k(model):
+    _fixedLogitsModel(model, _probs())
+    out = model.generateText(torch.randint(0, V, (64, 2)), 10, temperature=1.0, top_p=0.7, top_k=1)
+    assert 11 in out[:, 2:] or 20 in out[:, 2:]   # top_k=1 alone would only emit 3
+
+
+def test_no_filter_samples_tail_tokens(model):
+    _fixedLogitsModel(model, _probs())
+    out = model.generateText(torch.randint(0, V, (64, 2)), 10, temperature=1.0)
+    assert not set(out[:, 2:].unique().tolist()) <= {3, 11, 20}
+
+
+def test_greedy_ignores_filters(model):
+    prompt = torch.randint(0, V, (B, 4))
+    assert torch.equal(model.generateText(prompt, 5, temperature=0., top_p=0.9),
+                       model.generateText(prompt, 5, temperature=0.))
+
+
+def test_eos_not_implemented(model):
+    with pytest.raises(NotImplementedError):
+        model.generateText(torch.randint(0, V, (B, 2)), 3, temperature=1.0, eos_id=0)

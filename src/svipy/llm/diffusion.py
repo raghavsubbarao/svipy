@@ -254,29 +254,32 @@ class maskedDiffusionLMSampler(torch.nn.Module):
     def _step(self, xt: torch.Tensor, revealProb: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         masked = (xt == self.path.maskIndex)  # tokens to be unmasked
 
+        def getTokens():
+            logits = self.field(xt, t)  # B x T x V
+            dist = torch.distributions.Categorical(logits=logits)
+            return dist.sample(), dist
+
+
         if self.unmasking == 'exact':
             revealMask = masked & (torch.rand(xt.shape, device=xt.device) < revealProb)
             if not revealMask.any():
                 # nothing to do - return
                 return xt
+
+            sampleTokens, _ = getTokens()
         else:
             nReveal = self._revealCounts(masked, revealProb)
             if not (nReveal > 0).any():
                 # nothing to do
                 return xt
 
-        logits = self.field(xt, t)   # B x T x V
-        dist = torch.distributions.Categorical(logits=logits)
-        sampleTokens = dist.sample()   # B x T
-
-        if self.unmasking != 'exact':
+            sampleTokens, dist = getTokens()
             if self.unmasking == 'confidence':
                 scores = dist.probs.gather(-1, sampleTokens.unsqueeze(-1)).squeeze(-1)
             else:
                 scores = torch.rand(xt.shape, device=xt.device)
             revealMask = self._topScoresMask(masked, scores, nReveal)
 
-        # xSample = torch.where(revealMask, sampleTokens, self.path.maskIndex)
         return torch.where(revealMask, sampleTokens, xt)
 
     @staticmethod

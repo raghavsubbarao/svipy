@@ -296,7 +296,7 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                   checkpointPath: Optional[str] = None, checkPointName: Optional[str] = None,
                   scheduler: Optional[torch.optim.lr_scheduler.LRScheduler] = None,
                   earlyStopper: Optional[earlyStopping] = None,
-                  annealers: Optional[paramAnnealer] = None,
+                  annealers: Optional[List[paramAnnealer]] = None,
                   gradientClippingNorm: Optional[float] = None,
                   emaDecay: Optional[float] = None,
                   startEpoch: int = 0):

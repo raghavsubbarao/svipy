@@ -229,17 +229,33 @@ class maskedDiffusionLMSampler(torch.nn.Module):
     t_i to t_{i+1} < t_i samples a token for every masked position from the
     denoiser and reveals some of them; revealed tokens never change again.
 
-    unmasking:
-      'random'     - each masked position is revealed independently with
-                     the path's reveal probability (alpha_s - alpha_t) /
-                     (1 - alpha_t). This is the exact reverse process.
-      'confidence' - the same expected number of positions is revealed per
-                     row, but they are the positions whose sampled token the
-                     model gives the highest probability (MaskGIT-style
-                     ordering). Not the exact reverse process, so it does
-                     not sample the model's distribution, but it delays the
+    Every mode reveals, on average, p * nMasked positions per row per step,
+    where p = (alpha_s - alpha_t) / (1 - alpha_t) is the path's reveal
+    probability. They differ in how many are revealed in a given step and
+    which positions are chosen:
+
+      'exact'      - each masked position is revealed independently with
+                     probability p, so the count per row is
+                     Binomial(nMasked, p). This is the exact reverse process.
+      'random'     - (default) the count per row is floor or ceil of
+                     p * nMasked (stochastically rounded, so unbiased), and
+                     the positions are chosen uniformly at random. For a
+                     denoiser that ignores t this is still a valid sampler
+                     (masked diffusion = any-order autoregression; the
+                     schedule only sets how many tokens are decoded in
+                     parallel), with less variable parallel decoding than
+                     'exact'.
+      'confidence' - the same count rule as 'random', but the positions are
+                     those whose sampled token the model gives the highest
+                     probability (MaskGIT-style ordering). A heuristic: it
+                     does not sample the model's distribution, but it delays
                      uncertain positions until more context is visible,
                      which usually gives better samples at a given nSteps.
+
+    A step that would reveal nothing returns its input without calling the
+    denoiser. The count (and for 'exact' the positions) is known before the
+    forward pass, so this skip is exact in every mode. It saves most when
+    nSteps is large compared with the number of masked positions.
     """
     UNMASKING = ('exact', 'random', 'confidence')
 
@@ -252,26 +268,27 @@ class maskedDiffusionLMSampler(torch.nn.Module):
         self.unmasking = unmasking
 
     def _step(self, xt: torch.Tensor, revealProb: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        masked = (xt == self.path.maskIndex)  # tokens to be unmasked
+        masked = (xt == self.path.maskIndex)  # positions still to be revealed
 
         def getTokens():
+            # the only forward pass of the step: a candidate token for every position
             logits = self.field(xt, t)  # B x T x V
             dist = torch.distributions.Categorical(logits=logits)
             return dist.sample(), dist
 
-
         if self.unmasking == 'exact':
+            # positions are fixed by independent coin flips before the forward pass
             revealMask = masked & (torch.rand(xt.shape, device=xt.device) < revealProb)
             if not revealMask.any():
-                # nothing to do - return
-                return xt
+                return xt   # nothing revealed in any row: skip the denoiser
 
             sampleTokens, _ = getTokens()
         else:
+            # how many to reveal per row is known before the forward pass;
+            # which ones ('confidence') may need the denoiser's output
             nReveal = self._revealCounts(masked, revealProb)
             if not (nReveal > 0).any():
-                # nothing to do
-                return xt
+                return xt   # nothing revealed in any row: skip the denoiser
 
             sampleTokens, dist = getTokens()
             if self.unmasking == 'confidence':
@@ -280,33 +297,50 @@ class maskedDiffusionLMSampler(torch.nn.Module):
                 scores = torch.rand(xt.shape, device=xt.device)
             revealMask = self._topScoresMask(masked, scores, nReveal)
 
+        # revealMask is a subset of masked, so revealed tokens are never overwritten
         return torch.where(revealMask, sampleTokens, xt)
 
     @staticmethod
     def _revealCounts(masked: torch.Tensor, revealProb: torch.Tensor) -> torch.Tensor:
+        """
+        Number of positions to reveal in each row ('random' / 'confidence').
+        The mean is nMasked * revealProb, the same as 'exact'; it is rounded
+        stochastically to floor or ceil so fractional counts are not
+        systematically lost, and is exactly nMasked when revealProb == 1.
+        :param masked: (B, L) bool, positions still masked
+        :param revealProb: scalar reveal probability for this step
+        :return: (B,) float counts
+        """
         expected = masked.sum(dim=-1).to(revealProb.dtype) * revealProb  # (B,)
         return torch.floor(expected + torch.rand_like(expected))  # (B,)
 
     @staticmethod
-    def _topScoresMask(masked: torch.Tensor, confidence: torch.Tensor, nReveal: torch.Tensor) -> torch.Tensor:
+    def _topScoresMask(masked: torch.Tensor, scores: torch.Tensor, nReveal: torch.Tensor) -> torch.Tensor:
         """
-        Reveal, in each row, the nReveal masked positions with the highest
-        confidence. nReveal matches the random sampler in expectation:
-        nMasked * revealProb, stochastically rounded so fractional counts are
-        not systematically lost (and exactly nMasked when revealProb == 1).
+        Choose, in each row, the nReveal masked positions with the highest
+        score: model confidence for 'confidence', uniform noise for 'random'.
         :param masked: (B, L) bool, positions still masked
-        :param confidence: (B, L) probability of each position's sampled token
-        :param revealProb: scalar reveal probability for this step
+        :param scores: (B, L) ranking score of each position
+        :param nReveal: (B,) number of positions to reveal per row
         :return: (B, L) bool, positions to reveal (a subset of masked)
         """
-        # rank masked positions by confidence; unmasked ones go last
-        score = confidence.masked_fill(~masked, float('-inf'))
-        rank = score.argsort(dim=-1, descending=True).argsort(dim=-1)            # (B, L): 0 = most confident
+        # rank masked positions by score; unmasked ones go last
+        score = scores.masked_fill(~masked, float('-inf'))
+        rank = score.argsort(dim=-1, descending=True).argsort(dim=-1)            # (B, L): 0 = highest score
         return masked & (rank < nReveal.unsqueeze(-1))
 
     @torch.no_grad()
     def interpolate(self, xt: torch.Tensor, s: float, t: float,
                     nSteps: int) -> torch.Tensor:
+        """
+        Run nSteps unmasking steps from time t down to time s < t.
+        :param xt: (B, L) token ids at time t; positions equal to the mask
+                   index are filled in, all others (e.g. a prompt) are kept
+        :param s: end time (0 = fully revealed)
+        :param t: start time (1 = fully masked)
+        :param nSteps: number of steps (forward passes at most)
+        :return: (B, L) token ids at time s
+        """
         assert (s < t), f"s={s}, t={t} left no room between them"
 
         wasTraining = self.field.training

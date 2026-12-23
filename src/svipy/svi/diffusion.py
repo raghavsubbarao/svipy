@@ -434,8 +434,8 @@ class ancestralGaussianSampler(diffusionSampler):
         super(ancestralGaussianSampler, self).__init__(path, scoreField, tEps)
 
     def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
-        alpha_s, alpha_t = self.path.alpha(s), self.path.alpha(t)
-        sigma_s, sigma_t = self.path.sigma(s), self.path.sigma(t)
+        alpha_s, alpha_t = self.path.schedule.alpha(s), self.path.schedule.alpha(t)
+        sigma_s, sigma_t = self.path.schedule.sigma(s), self.path.schedule.sigma(t)
 
         score = self._toScore(xt, t)
         pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)

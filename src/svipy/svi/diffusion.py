@@ -46,6 +46,24 @@ class normalNoiseSchedule(noiseSchedule, abc.ABC):
     def dsigma(self, t: torch.Tensor) -> torch.Tensor:
         pass
 
+    def drift(self, t):
+        """
+        Drift for continuous time SDE
+        dx(t) = f(t) x(t) dt + g(t) dW(t)
+        f(t) = dalpha(t) / alpha(t)
+        """
+        # forward drift is drift(t) * x
+        return self.dalpha(t) / self.alpha(t)
+
+    def diffusion2(self, t):  # g(t)^2
+        """
+        Drift for continuous time SDE
+        dx(t) = f(t) x(t) dt + g(t) dW(t)
+        d sigma^2(t) / dt = 2 f(t) * sigma^2(t) + g(t)^2
+        """
+        a, b = self.alpha(t), self.sigma(t)
+        return (2. * b / a) * (a * self.dsigma(t) - b * self.dalpha(t))
+
 
 class reversedNoiseSchedule(normalNoiseSchedule):
     """
@@ -347,27 +365,17 @@ class conditionalDiffusionMatcher(baseTorchModel):
         Vt = self.scoreField(Xt, t)
         weight = self.pathGenerator.weight(t)
 
-        # if self.reweight:
-        #     assert isinstance(self.pathGenerator.schedule, varPreservingNoiseSchedule), \
-        #         "SNR reweighting does not work for non-VAR preserving schedules"
-        #     alpha = self.pathGenerator.alpha(t)
-        #     sigma = self.pathGenerator.sigma(t)
-        #     snr = torch.pow(alpha, 2) / torch.pow(sigma, 2).clamp(min=1e-8)
-        #     gamma = 5.0  # Hang et al.'s recommended default
-        #     weight = torch.clamp(snr, max=gamma) / snr.clamp(min=1e-8)
-        # else:
-        #     weight = torch.ones_like(t)
-
         perExample = torch.sum(torch.square(Vt - Ut).flatten(start_dim=1), dim=1)
         totalLoss = torch.mean(weight * perExample / qt)
 
         return {"totalLoss": totalLoss}
 
 
-class diffusionSampler(torch.nn.Module):
+class diffusionSampler(torch.nn.Module, abc.ABC):
     def __init__(self, path: varPreservingConditionalPath,
                  scoreField: timeConditionedField, tEps: float=1e-3):
         super(diffusionSampler, self).__init__()
+        assert path.target in ['score', 'noise', 'data'], f"diffusion requires score, noise or data, not {path.target}"
         self.field = scoreField
         self.path = path
 
@@ -382,20 +390,24 @@ class diffusionSampler(torch.nn.Module):
         # for linearConditionalPath's analogous boundary degeneracy.
         self.tEps = tEps
 
-    def _step(self, xt: torch.Tensor,
-              alpha_s: torch.Tensor, alpha_t: torch.Tensor,
-              sigma_s: torch.Tensor, sigma_t: torch.Tensor,
-              t: torch.Tensor, lamda: float) -> torch.Tensor:
+    def _toScore(self, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        if self.path.target == 'score':
+            return self.field(xt, t)
+        elif self.path.target == 'noise':
+            return self.field(xt, t) / self.path.sigma(t)
+        elif self.path.target == 'data':
+            a, b = self.schedule.alpha(t), self.schedule.sigma(t)
+            return (a * self.field(xt, t) - xt) / (b * b).clamp(min=1e-8)
+        else:
+            raise Exception(f'Unknown target type: {self.path.target}')
 
-        g = (sigma_s / sigma_t) * torch.sqrt(torch.clamp(1 - alpha_t * alpha_t / (alpha_s * alpha_s), min=0.))
-        c = torch.sqrt(torch.clamp(sigma_s * sigma_s - lamda * lamda * g * g, min=0.))
-        eta = self.field(xt, t)
-
-        return (alpha_s / alpha_t) * (xt + sigma_t * eta) - c * eta + lamda * g * torch.randn_like(xt, device=xt.device)
+    @abc.abstractmethod
+    def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
+        pass
 
     @torch.no_grad()
     def interpolate(self, xt: torch.Tensor, s: float, t: float,
-                    lamda: float, nSteps: int) -> torch.Tensor:
+                    eta: float, nSteps: int) -> torch.Tensor:
         s = max(s, self.tEps)
         t = min(t, 1. - self.tEps)
         assert (s < t), f"s={s}, t={t} left no room between them after clamping to tEps={self.tEps}"
@@ -403,16 +415,11 @@ class diffusionSampler(torch.nn.Module):
         wasTraining = self.field.training
         try:
             self.field.eval()
-
-            # alpha/sigma depend only on the time steps which are known
-            # upfront so we compute them in a single vectorized call
             times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
-            alphas = self.path.alpha(times)
-            sigmas = self.path.sigma(times)
 
             xs = xt
             for i in range(nSteps):
-                xs = self._step(xs, alphas[i + 1], alphas[i], sigmas[i + 1], sigmas[i], times[i], lamda)
+                xs = self._step(xs, times[i + 1], times[i], eta)
         finally:
             self.field.train(wasTraining)
 
@@ -420,6 +427,22 @@ class diffusionSampler(torch.nn.Module):
 
     def forward(self, xt: torch.Tensor, s: float, t: float, lamda: float, nSteps: int) -> torch.Tensor:
         return self.interpolate(xt, s, t, lamda, nSteps)
+
+class ancestralGaussianSampler(diffusionSampler):
+    def __init__(self, path: varPreservingConditionalPath,
+                 scoreField: timeConditionedField, tEps: float=1e-3):
+        super(ancestralGaussianSampler, self).__init__(path, scoreField, tEps)
+
+    def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
+        alpha_s, alpha_t = self.path.alpha(s), self.path.alpha(t)
+        sigma_s, sigma_t = self.path.sigma(s), self.path.sigma(t)
+
+        score = self._toScore(xt, t)
+        pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)
+        pred = pred - math.sqrt(1 - eta * eta) * sigma_s * sigma_t * score
+
+        return pred + eta * sigma_s * torch.randn_like(xt, device=xt.device)
+
 
 
 if __name__ == "__main__":

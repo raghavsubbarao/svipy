@@ -304,20 +304,19 @@ class varPreservingConditionalPath(conditionalPath):
 
     def weight(self, t: torch.Tensor) -> torch.Tensor:
         # get the ELBO weight depending on the target
-        if self.pathGenerator.target == 'velocity':
+        if self.target == 'velocity':
             return torch.ones_like(t)
         else:
             a, b = self.schedule.alpha(t), self.schedule.sigma(t)
-            dr = 2. * (b * self.schedule.dalpha(t) - a * self.schedule.dsigma(t))
-            if self.pathGenerator.target == 'score':
-                return dr * a / torch.pow(b, 3).clamp(min=1e-8)
-            elif self.pathGenerator.target == 'noise':
-                return dr / (a * b).clamp(min=1e-8)
-            elif self.pathGenerator.target == 'data':
+            dr = 2. * (a * self.schedule.dsigma(t) - b * self.schedule.dalpha(t))
+            if self.target == 'score':
                 return dr * b / a.clamp(min=1e-8)
+            elif self.target == 'noise':
+                return dr / (a * b).clamp(min=1e-8)
+            elif self.target == 'data':
+                return dr * a / torch.pow(b, 3).clamp(min=1e-8)
             else:
-                raise Exception(f'Unknown target type: {self.pathGenerator.target}')
-
+                raise Exception(f'Unknown target type: {self.target}')
 
 
 class conditionalDiffusionMatcher(baseTorchModel):

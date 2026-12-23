@@ -68,7 +68,7 @@ from svipy.svi.diffusion import (
     cosineDDPMVarPreservingNoiseSchedule,
     linearVarPreservingNoiseSchedule,
     varPreservingConditionalPath,
-    conditionalScoreMatcher,
+    conditionalDiffusionMatcher,
     diffusionSampler
 )
 

@@ -320,11 +320,11 @@ class varPreservingConditionalPath(conditionalPath):
 
 
 
-class conditionalScoreMatcher(baseTorchModel):
+class conditionalDiffusionMatcher(baseTorchModel):
     def __init__(self, pathGenerator: conditionalPath,
                  scoreField: timeConditionedField,
                  sampling='uniform', reweight=True):
-        super(conditionalScoreMatcher, self).__init__()
+        super(conditionalDiffusionMatcher, self).__init__()
         self.pathGenerator = pathGenerator
         self.scoreField = scoreField
         self.sampling = sampling
@@ -434,7 +434,7 @@ if __name__ == "__main__":
     ns = cosineDDPMVarPreservingNoiseSchedule()
     p = varPreservingConditionalPath(schedule=ns, target='score')
 
-    model_diff_ddpm = conditionalScoreMatcher(p, tcf)
+    model_diff_ddpm = conditionalDiffusionMatcher(p, tcf)
 
     B = 32
     input = torch.rand((B, 3, 64, 64))

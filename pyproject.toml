@@ -10,8 +10,8 @@ license = "MIT"
 authors = [{ name = "Raghav Subbarao" }]
 requires-python = ">=3.12"
 dependencies = [
-    "torch>=2.5.1",
-    "torchvision>=0.20.1",
+    "torch>=2.5.1,<2.6",
+    "torchvision>=0.20.1,<0.21",
     "torchdiffeq>=0.2.5",
     "numpy>=1.26",
     "matplotlib>=3.9",
@@ -31,7 +31,7 @@ Homepage = "https://github.com/raghavsubbarao/svipy"
 where = ["src"]
 
 # NOTE: torch/torchvision must come from the CUDA 11.8 index, not PyPI:
-#   uv pip install --index-url https://download.pytorch.org/whl/cu118 --extra-index-url https://pypi.org/simple -index-strategy unsafe-best-match -e ".[notebooks]"
+#   uv pip install --index-url https://download.pytorch.org/whl/cu118 --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match -e ".[notebooks]"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

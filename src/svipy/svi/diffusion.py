@@ -48,6 +48,9 @@ class normalNoiseSchedule(noiseSchedule, abc.ABC):
 
 
 class reversedNoiseSchedule(normalNoiseSchedule):
+    """
+    Reverses a given noise schedule and rewires all the pipes
+    """
     def __init__(self, schedule: normalNoiseSchedule):
         super(reversedNoiseSchedule, self).__init__()
         self.schedule = schedule
@@ -76,29 +79,40 @@ class conditionalPath(torch.nn.Module, abc.ABC):
 
     @abc.abstractmethod
     def forward(self, xNoise, xData, t) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Return (x_t, u_t): interpolated point and target (velocity/score)."""
+        """
+        Return (x_t, u_t): interpolated point and target (velocity/score/error/data).
+        """
         pass
 
     def generate(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """
         :param xNoise: B x ... tensor where B=batch_size
-        :param xData:
-        :param t:
+        :param xData: B x ... tensor where B=batch_size
+        :param t: B x ... tensor where B=batch_size
         :return: tensor of size (B,...) of samples xt
         """
         return self.forward(xNoise, xData, t)[0]
 
-    def target(self, xn: torch.Tensor, xd: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    def target(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """
-        :param xn: B x ... tensor where B=batch_size
-        :param xd:
-        :param t:`
+        :param xNoise: B x ... tensor where B=batch_size
+        :param xData: B x ... tensor where B=batch_size
+        :param t: B x ... tensor where B=batch_size
         :return: tensor of size (B,...) of flow velocities for flow matching
         """
-        return self.forward(xn, xd, t)[1]
+        return self.forward(xNoise, xData, t)[1]
+
+    def weight(self, t: torch.Tensor) -> torch.Tensor:
+        """
+        Weight for loss minimization - uniform weight by default
+        """
+        return torch.ones_like(t)
 
     @staticmethod
-    def _expand(t, x):
+    def _expand(t: torch.Tensor, x: torch.Tensor):
+        """
+        reshape t as required
+        """
         assert t.dim() == 1 and t.shape[0] == x.shape[0]
         return t.view(t.shape[0], *([1] * (x.dim() - 1)))
 
@@ -194,6 +208,7 @@ class varPreservingNoiseSchedule(normalNoiseSchedule, abc.ABC):
     def __init__(self):
         super(varPreservingNoiseSchedule, self).__init__()
 
+    # this is generic but unsafe! assumes alpha \in (0, 1)
     def sigma(self, t):
         return torch.sqrt(1. - self.alpha(t) * self.alpha(t))
 
@@ -256,7 +271,7 @@ class linearVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
 class varPreservingConditionalPath(conditionalPath):
     def __init__(self, schedule: normalNoiseSchedule, target='score'):
         super(varPreservingConditionalPath, self).__init__(schedule)
-        assert target in ['velocity', 'score']
+        assert target in ['velocity', 'score', 'noise', 'data']
         self.target = target
 
     def forward(self, xNoise: torch.Tensor, xData: torch.Tensor, t: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
@@ -272,19 +287,37 @@ class varPreservingConditionalPath(conditionalPath):
         :return: tensor of size (B,...) xt and scores
         """
         tx = self._expand(t, xNoise)
-        xt = self.schedule.alpha(tx) * xData + self.schedule.sigma(tx) * xNoise
+        a, b = self.schedule.alpha(tx), self.schedule.sigma(tx)
+        xt = a * xData + b * xNoise
         if self.target == 'velocity':
             target = self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
         elif self.target == 'score':
-            # the score is given by -xn/sigma(t), but we return -xn as
-            # the regression target. this is to avoid the loss driven by
-            # regions where sigma(t)->0. therefore we match the noise
-            # directly and then return the score only at inference time
-            target = -xNoise
+            target = -xNoise / b
+        elif self.target == 'noise':
+            target = xNoise
+        elif self.target == 'data':
+            target = xData
         else:
             raise Exception(f'Unknown target type: {self.target}')
 
         return xt, target
+
+    def weight(self, t: torch.Tensor) -> torch.Tensor:
+        # get the ELBO weight depending on the target
+        if self.pathGenerator.target == 'velocity':
+            return torch.ones_like(t)
+        else:
+            a, b = self.schedule.alpha(t), self.schedule.sigma(t)
+            dr = 2. * (b * self.schedule.dalpha(t) - a * self.schedule.dsigma(t))
+            if self.pathGenerator.target == 'score':
+                return dr * a / torch.pow(b, 3).clamp(min=1e-8)
+            elif self.pathGenerator.target == 'noise':
+                return dr / (a * b).clamp(min=1e-8)
+            elif self.pathGenerator.target == 'data':
+                return dr * b / a.clamp(min=1e-8)
+            else:
+                raise Exception(f'Unknown target type: {self.pathGenerator.target}')
+
 
 
 class conditionalScoreMatcher(baseTorchModel):
@@ -305,6 +338,7 @@ class conditionalScoreMatcher(baseTorchModel):
             t = torch.rand(Xd.shape[0], device=self.device)
             qt = torch.ones_like(t)
         else:
+            # TODO: check this maths - especially for the total loss scaling below
             # oversample near t=1 via a Beta-like skew; q(t) is this density
             t = torch.rand(Xd.shape[0], device=self.device)
             t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
@@ -312,17 +346,18 @@ class conditionalScoreMatcher(baseTorchModel):
 
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)
+        weight = self.pathGenerator.weight(t)
 
-        if self.reweight:
-            assert isinstance(self.pathGenerator.schedule, varPreservingNoiseSchedule), \
-                "SNR reweighting does not work for non-VAR preserving schedules"
-            alpha = self.pathGenerator.alpha(t)
-            sigma = self.pathGenerator.sigma(t)
-            snr = torch.pow(alpha, 2) / torch.pow(sigma, 2).clamp(min=1e-8)
-            gamma = 5.0  # Hang et al.'s recommended default
-            weight = torch.clamp(snr, max=gamma) / snr.clamp(min=1e-8)
-        else:
-            weight = torch.ones_like(t)
+        # if self.reweight:
+        #     assert isinstance(self.pathGenerator.schedule, varPreservingNoiseSchedule), \
+        #         "SNR reweighting does not work for non-VAR preserving schedules"
+        #     alpha = self.pathGenerator.alpha(t)
+        #     sigma = self.pathGenerator.sigma(t)
+        #     snr = torch.pow(alpha, 2) / torch.pow(sigma, 2).clamp(min=1e-8)
+        #     gamma = 5.0  # Hang et al.'s recommended default
+        #     weight = torch.clamp(snr, max=gamma) / snr.clamp(min=1e-8)
+        # else:
+        #     weight = torch.ones_like(t)
 
         perExample = torch.sum(torch.square(Vt - Ut).flatten(start_dim=1), dim=1)
         totalLoss = torch.mean(weight * perExample / qt)

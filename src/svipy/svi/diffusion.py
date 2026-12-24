@@ -402,7 +402,12 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
             raise Exception(f'Unknown target type: {self.path.target}')
 
     @abc.abstractmethod
-    def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
+    def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
+        pass
+
+    @abc.abstractmethod
+    def _precalc(self, times: torch.Tensor):
+        """Vectorized per-step tensors this subclass's _step needs, each shaped like `times`."""
         pass
 
     @torch.no_grad()
@@ -416,10 +421,11 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
         try:
             self.field.eval()
             times = torch.linspace(t, s, nSteps + 1, device=xt.device, dtype=xt.dtype)
+            params = self._precalc(times)
 
             xs = xt
             for i in range(nSteps):
-                xs = self._step(xs, times[i], times[i + 1], eta)
+                xs = self._step(xs, i, params, eta)
         finally:
             self.field.train(wasTraining)
 
@@ -434,12 +440,16 @@ class ancestralGaussianSampler(diffusionSampler):
                  scoreField: timeConditionedField, tEps: float=1e-3):
         super(ancestralGaussianSampler, self).__init__(path, scoreField, tEps)
 
-    def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
-        alpha_s, alpha_t = self.path.schedule.alpha(s), self.path.schedule.alpha(t)
-        sigma_s, sigma_t = self.path.schedule.sigma(s), self.path.schedule.sigma(t)
+    def _precalc(self, times):
+        return times, self.path.schedule.alpha(times), self.path.schedule.sigma(times)
+
+    def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
+        times, alphas, sigmas = params
+        alpha_s, alpha_t = alphas[i], alphas[i + 1]
+        sigma_s, sigma_t = sigmas[i], sigmas[i + 1]
         rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_t, 2)
 
-        score = self._toScore(xt, t)
+        score = self._toScore(xt, times[i])
         pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)
         pred = pred - torch.sqrt(1 - eta + eta * rho_t / rho_s) * sigma_s * sigma_t * score
 
@@ -451,12 +461,16 @@ class eulerMaruyamaSampler(diffusionSampler):
                  scoreField: timeConditionedField, tEps: float=1e-3):
         super(eulerMaruyamaSampler, self).__init__(path, scoreField, tEps)
 
-    def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
-        f_t, g2_t = self.path.schedule.drift(t), self.path.schedule.diffusion2(t)
+    def _precalc(self, times):
+        return times, self.path.schedule.drift(times), self.path.schedule.diffusion2(times)
+
+    def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
+        times, drifts, diffusions = params
+        t, s, f_t, g2_t = times[i], times[i + 1], drifts[i], diffusions[i]
         dt = s - t
 
         score = self._toScore(xt, t)
-        pred = (f_t * xt - (1 + eta * eta) * g2_t * score / 2.) * dt
+        pred = xt + (f_t * xt - (1 + eta * eta) * g2_t * score / 2.) * dt
         return pred + eta * torch.sqrt(g2_t * dt) * torch.randn_like(xt, device=xt.device)
 
 

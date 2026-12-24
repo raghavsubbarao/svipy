@@ -419,7 +419,7 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
 
             xs = xt
             for i in range(nSteps):
-                xs = self._step(xs, times[i + 1], times[i], eta)
+                xs = self._step(xs, times[i], times[i + 1], eta)
         finally:
             self.field.train(wasTraining)
 
@@ -453,10 +453,11 @@ class eulerMaruyamaSampler(diffusionSampler):
 
     def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
         f_t, g2_t = self.path.schedule.drift(t), self.path.schedule.diffusion2(t)
+        dt = s - t
 
         score = self._toScore(xt, t)
-        pred = f_t * xt - (1 + eta * eta) * g2_t * score / 2.
-        return pred + eta * torch.sqrt(g2_t) * torch.randn_like(xt, device=xt.device)
+        pred = (f_t * xt - (1 + eta * eta) * g2_t * score / 2.) * dt
+        return pred + eta * torch.sqrt(g2_t * dt) * torch.randn_like(xt, device=xt.device)
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 import abc
 import math
-from typing import Tuple  # Optional, Iterable, Union, overload, Tuple, List
-# import numpy as np
+from typing import Tuple
 import torch
 
 from svipy.model import baseTorchModel
@@ -445,8 +444,8 @@ class ancestralGaussianSampler(diffusionSampler):
 
     def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
         times, alphas, sigmas = params
-        alpha_s, alpha_t = alphas[i], alphas[i + 1]
-        sigma_s, sigma_t = sigmas[i], sigmas[i + 1]
+        alpha_s, alpha_t = alphas[i + 1], alphas[i]
+        sigma_s, sigma_t = sigmas[i + 1], sigmas[i]
         rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_t, 2)
 
         score = self._toScore(xt, times[i])
@@ -467,10 +466,10 @@ class eulerMaruyamaSampler(diffusionSampler):
     def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
         times, drifts, diffusions = params
         f_t, g2_t = drifts[i], diffusions[i]
-        dt = times[i + 1] - times[i]
+        dt = times[i] - times[i + 1]
 
         score = self._toScore(xt, times[i])
-        pred = xt + (f_t * xt - (1 + eta * eta) * g2_t * score / 2.) * dt
+        pred = xt - (f_t * xt - (1 + eta * eta) * g2_t * score / 2.) * dt
         return pred + eta * torch.sqrt(g2_t * dt) * torch.randn_like(xt, device=xt.device)
 
 

@@ -394,9 +394,9 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
         if self.path.target == 'score':
             return self.field(xt, t)
         elif self.path.target == 'noise':
-            return self.field(xt, t) / self.path.sigma(t)
+            return self.field(xt, t) / self.path.schedule.sigma(t)
         elif self.path.target == 'data':
-            a, b = self.schedule.alpha(t), self.schedule.sigma(t)
+            a, b = self.path.schedule.alpha(t), self.path.schedule.sigma(t)
             return (a * self.field(xt, t) - xt) / (b * b).clamp(min=1e-8)
         else:
             raise Exception(f'Unknown target type: {self.path.target}')
@@ -428,6 +428,7 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
     def forward(self, xt: torch.Tensor, s: float, t: float, lamda: float, nSteps: int) -> torch.Tensor:
         return self.interpolate(xt, s, t, lamda, nSteps)
 
+
 class ancestralGaussianSampler(diffusionSampler):
     def __init__(self, path: varPreservingConditionalPath,
                  scoreField: timeConditionedField, tEps: float=1e-3):
@@ -436,13 +437,26 @@ class ancestralGaussianSampler(diffusionSampler):
     def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
         alpha_s, alpha_t = self.path.schedule.alpha(s), self.path.schedule.alpha(t)
         sigma_s, sigma_t = self.path.schedule.sigma(s), self.path.schedule.sigma(t)
+        rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_t, 2)
 
         score = self._toScore(xt, t)
         pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)
-        pred = pred - math.sqrt(1 - eta * eta) * sigma_s * sigma_t * score
+        pred = pred - torch.sqrt(1 - eta + eta * rho_t / rho_s) * sigma_s * sigma_t * score
 
-        return pred + eta * sigma_s * torch.randn_like(xt, device=xt.device)
+        return pred + torch.sqrt(eta * (1 - rho_t / rho_s)) * sigma_s * torch.randn_like(xt, device=xt.device)
 
+
+class eulerMaruyamaSampler(diffusionSampler):
+    def __init__(self, path: varPreservingConditionalPath,
+                 scoreField: timeConditionedField, tEps: float=1e-3):
+        super(eulerMaruyamaSampler, self).__init__(path, scoreField, tEps)
+
+    def _step(self, xt: torch.Tensor, t: torch.Tensor, s: torch.Tensor, eta: float) -> torch.Tensor:
+        f_t, g2_t = self.path.schedule.drift(t), self.path.schedule.diffusion2(t)
+
+        score = self._toScore(xt, t)
+        pred = f_t * xt - (1 + eta * eta) * g2_t * score / 2.
+        return pred + eta * torch.sqrt(g2_t) * torch.randn_like(xt, device=xt.device)
 
 
 if __name__ == "__main__":

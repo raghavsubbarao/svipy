@@ -394,7 +394,7 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
         if self.path.target == 'score':
             return self.field(xt, t)
         elif self.path.target == 'noise':
-            return self.field(xt, t) / self.path.schedule.sigma(t)
+            return -self.field(xt, t) / self.path.schedule.sigma(t)
         elif self.path.target == 'data':
             a, b = self.path.schedule.alpha(t), self.path.schedule.sigma(t)
             return (a * self.field(xt, t) - xt) / (b * b).clamp(min=1e-8)

@@ -466,10 +466,10 @@ class eulerMaruyamaSampler(diffusionSampler):
 
     def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
         times, drifts, diffusions = params
-        t, s, f_t, g2_t = times[i], times[i + 1], drifts[i], diffusions[i]
-        dt = s - t
+        f_t, g2_t = drifts[i], diffusions[i]
+        dt = times[i + 1] - times[i]
 
-        score = self._toScore(xt, t)
+        score = self._toScore(xt, times[i])
         pred = xt + (f_t * xt - (1 + eta * eta) * g2_t * score / 2.) * dt
         return pred + eta * torch.sqrt(g2_t * dt) * torch.randn_like(xt, device=xt.device)
 

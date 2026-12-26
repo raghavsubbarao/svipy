@@ -898,7 +898,8 @@ class continuousNormFlow(normFlowModule):
                                useAdjoint=False, trackKineticEnergy=False)
 
     def generate(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        return -self._integrate(y, torch.tensor([0., 1.], device=y.device))
+        z, lpt = self._integrate(y, torch.tensor([0., 1.], device=y.device))
+        return z, -lpt
 
     def normalize(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         z, lpt = self._integrate(y, torch.tensor([1., 0.], device=y.device))

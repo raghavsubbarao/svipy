@@ -897,8 +897,24 @@ class continuousNormFlow(normFlowModule):
         return self._integrate(y, torch.tensor([t0, t1], device=y.device),
                                useAdjoint=False, trackKineticEnergy=False)
 
+    @torch.no_grad()
+    def sample(self, y: torch.Tensor, t0: float = 0., t1: float = 1.) -> torch.Tensor:
+        """
+        Moves y from t0 to t1 along the flow without tracking the log-det or
+        kinetic energy, so no trace is computed. Use when only the samples are
+        needed, e.g. generating from a flow matching model.
+        :param y: B x ... tensor, the state at t0
+        :param t0: start time (0 is noise, 1 is data)
+        :param t1: end time
+        :return: tensor of the same shape as y, the state at t1
+        """
+        times = torch.tensor([t0, t1], device=y.device, dtype=y.dtype)
+        return odeint(lambda t, z: self.dynamics(z, t), y, times,
+                      method=self.odeMethod, options=self.odeOptions)[-1]
+
     def generate(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        return -self._integrate(y, torch.tensor([0., 1.], device=y.device))
+        z, lpt = self._integrate(y, torch.tensor([0., 1.], device=y.device))
+        return z, -lpt
 
     def normalize(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         z, lpt = self._integrate(y, torch.tensor([1., 0.], device=y.device))

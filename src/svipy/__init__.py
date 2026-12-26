@@ -50,7 +50,6 @@ from svipy.svi.normflow import (
     inverseAutoRegressiveFlow,
     scalarConditionedNetworkMLP,
     scalarConditionedNetworkCNN,
-    cnfDynamics,
     continuousNormFlow,
 )
 

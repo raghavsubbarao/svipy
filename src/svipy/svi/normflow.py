@@ -791,27 +791,6 @@ def rademacherProbe(z: torch.Tensor) -> torch.Tensor:
     return torch.randint(0, 2, z.shape, device=z.device, dtype=z.dtype) * 2 - 1
 
 
-# class cnfDynamics(timeConditionedField):
-#     """
-#     timeConditionedField plus stochastic trace estimation (Hutchinson's
-#     estimator) for continuousNormFlow's ODE integration. This is CNF-specific
-#     machinery, not a time-embedding concern, so it stays here rather than in
-#     svipy.embed alongside timeConditionedField itself.
-#     """
-#     def __init__(self, network: scalarConditionedNetwork, embedding=None, probeSampler=None):
-#         super(cnfDynamics, self).__init__(network, embedding)
-#         self.probeSampler = probeSampler if probeSampler is not None else gaussianProbe
-#
-#     def hutchinsonTrace(self, z: torch.Tensor, t: torch.Tensor, f: torch.Tensor = None):
-#         eps = self.probeSampler(z)
-#         if f is None:
-#             f = self.forward(z, t)
-#
-#         # (df/dz).ε via autograd — compute gradient of d(f·ε)/dz
-#         jvp = torch.autograd.grad(f, z, grad_outputs=eps, create_graph=True)[0]
-#         return (eps * jvp).flatten(start_dim=1).sum(-1)  # sum over every non-batch dim, not just the last
-
-
 class continuousNormFlow(normFlowModule):
     def __init__(self, dynamics: timeConditionedField, probeSampler=gaussianProbe,
                  direction='generate', odeMethod='rk4', odeOptions=None):
@@ -886,7 +865,7 @@ class continuousNormFlow(normFlowModule):
 
         if trackKineticEnergy:
             zt, lpt, et = result
-            self.kineticEnergy = et[-1]
+            self.kineticEnergy = et[-1].abs()
         else:
             zt, lpt = result
             self.kineticEnergy = None

@@ -791,37 +791,38 @@ def rademacherProbe(z: torch.Tensor) -> torch.Tensor:
     return torch.randint(0, 2, z.shape, device=z.device, dtype=z.dtype) * 2 - 1
 
 
-class cnfDynamics(timeConditionedField):
-    """
-    timeConditionedField plus stochastic trace estimation (Hutchinson's
-    estimator) for continuousNormFlow's ODE integration. This is CNF-specific
-    machinery, not a time-embedding concern, so it stays here rather than in
-    svipy.embed alongside timeConditionedField itself.
-    """
-    def __init__(self, network: scalarConditionedNetwork, embedding=None, probeSampler=None):
-        super(cnfDynamics, self).__init__(network, embedding)
-        self.probeSampler = probeSampler if probeSampler is not None else gaussianProbe
-
-    def hutchinsonTrace(self, z: torch.Tensor, t: torch.Tensor, f: torch.Tensor = None):
-        eps = self.probeSampler(z)
-        if f is None:
-            f = self.forward(z, t)
-
-        # (df/dz).ε via autograd — compute gradient of d(f·ε)/dz
-        jvp = torch.autograd.grad(f, z, grad_outputs=eps, create_graph=True)[0]
-        return (eps * jvp).flatten(start_dim=1).sum(-1)  # sum over every non-batch dim, not just the last
+# class cnfDynamics(timeConditionedField):
+#     """
+#     timeConditionedField plus stochastic trace estimation (Hutchinson's
+#     estimator) for continuousNormFlow's ODE integration. This is CNF-specific
+#     machinery, not a time-embedding concern, so it stays here rather than in
+#     svipy.embed alongside timeConditionedField itself.
+#     """
+#     def __init__(self, network: scalarConditionedNetwork, embedding=None, probeSampler=None):
+#         super(cnfDynamics, self).__init__(network, embedding)
+#         self.probeSampler = probeSampler if probeSampler is not None else gaussianProbe
+#
+#     def hutchinsonTrace(self, z: torch.Tensor, t: torch.Tensor, f: torch.Tensor = None):
+#         eps = self.probeSampler(z)
+#         if f is None:
+#             f = self.forward(z, t)
+#
+#         # (df/dz).ε via autograd — compute gradient of d(f·ε)/dz
+#         jvp = torch.autograd.grad(f, z, grad_outputs=eps, create_graph=True)[0]
+#         return (eps * jvp).flatten(start_dim=1).sum(-1)  # sum over every non-batch dim, not just the last
 
 
 class continuousNormFlow(normFlowModule):
-    def __init__(self, dynamics: cnfDynamics, direction='generate',
-                 odeMethod='rk4', odeOptions={'step_size': 0.05}):
+    def __init__(self, dynamics: timeConditionedField, probeSampler=gaussianProbe,
+                 direction='generate', odeMethod='rk4', odeOptions=None):
         super(continuousNormFlow, self).__init__()
-        assert isinstance(dynamics, cnfDynamics), "dynamics must be a cnfDynamics object"
+        # assert isinstance(dynamics, cnfDynamics), "dynamics must be a cnfDynamics object"
         self.dynamics = dynamics
+        self.probeSampler = probeSampler
         assert direction in ('normalize', 'generate')
         self.direction = direction
         self.odeMethod = odeMethod
-        self.odeOptions = odeOptions
+        self.odeOptions = {'step_size': 0.05} if odeOptions is None else odeOptions
 
         # kinetic energy of the last integration, ∫||f(z,t)||^2 dt per example
         # - a diagnostic/regularization quantity (Finlay et al. 2020), updated
@@ -834,6 +835,15 @@ class continuousNormFlow(normFlowModule):
         # out of tracking it (interpolate()), rather than silently holding a
         # stale value from a previous generate()/normalize() call.
         self.kineticEnergy = None
+
+    def _trace(self, z: torch.Tensor, t: torch.Tensor, f: torch.Tensor = None):
+        eps = self.probeSampler(z)
+        if f is None:
+            f = self.dynamics(z, t)
+
+        # (df/dz).ε via autograd — compute gradient of d(f·ε)/dz
+        jvp = torch.autograd.grad(f, z, grad_outputs=eps, create_graph=True)[0]
+        return (eps * jvp).flatten(start_dim=1).sum(-1)  # sum over every non-batch dim, not just the last
 
     def _integrate(self, y, ts, useAdjoint=True, trackKineticEnergy=True):
         """
@@ -861,7 +871,7 @@ class continuousNormFlow(normFlowModule):
             with torch.enable_grad():
                 z = s[0].detach().requires_grad_(True)
                 dz_dt = self.dynamics(z, t)
-                dlp_dt = -self.dynamics.hutchinsonTrace(z, t, dz_dt)
+                dlp_dt = -self._trace(z, t, dz_dt)
                 if trackKineticEnergy:
                     return dz_dt, dlp_dt, dz_dt.flatten(start_dim=1).pow(2).sum(dim=1)
                 return dz_dt, dlp_dt
@@ -888,7 +898,7 @@ class continuousNormFlow(normFlowModule):
                                useAdjoint=False, trackKineticEnergy=False)
 
     def generate(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
-        return self._integrate(y, torch.tensor([0., 1.], device=y.device))
+        return -self._integrate(y, torch.tensor([0., 1.], device=y.device))
 
     def normalize(self, y: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor]:
         z, lpt = self._integrate(y, torch.tensor([1., 0.], device=y.device))

@@ -406,9 +406,7 @@ class conditionalDiffusionMatcher(baseTorchModel):
 
         if sampling == 'logSnr':
             # log-SNR is infinite at t=0 and t=1, so stop tEps short of both
-            ends = pathGenerator.schedule.logSnr(
-                torch.tensor([1. - tEps, tEps], dtype=torch.float64)
-            )
+            ends = pathGenerator.schedule.logSnr(torch.tensor([1. - tEps, tEps], dtype=torch.float64))
             self.logSnrMin, self.logSnrMax = ends.tolist()
 
     def _sampleTimes(self, n: int) -> Tuple[torch.Tensor, torch.Tensor]:

@@ -108,13 +108,62 @@ def testSamplersRecoverData(sampler, target, eta):
     assert abs(x.std() - S0) < 0.03
 
 
-def testSkewedSamplingKeepsTheLoss():
+@pytest.mark.parametrize('sampling', ['skewed', 'logSnr'])
+@pytest.mark.parametrize('schedule', SCHEDULES)
+def testSamplingKeepsTheLoss(sampling, schedule):
     # importance sampling t changes the variance of the loss, not its expectation
-    path = varPreservingConditionalPath(trigonometricVarPreservingNoiseSchedule(), 'noise')
-    model = conditionalDiffusionMatcher(path, zeroField(), sampling='skewed', maxWeight=1.)
+    path = varPreservingConditionalPath(schedule(), 'noise')
+    model = conditionalDiffusionMatcher(path, zeroField(), sampling=sampling, maxWeight=1.)
     torch.manual_seed(0)
-    loss = model.computeLoss(torch.zeros(100000, 8))['totalLoss']
+    loss = model.computeLoss(torch.zeros(400000, 8))['totalLoss']
     assert abs(loss / 8 - 1.) < 0.02  # E[noise^2] per pixel
+
+
+def testUnknownSamplingRaises():
+    path = varPreservingConditionalPath(trigonometricVarPreservingNoiseSchedule(), 'noise')
+    with pytest.raises(AssertionError):
+        conditionalDiffusionMatcher(path, zeroField(), sampling='logsnr')
+
+
+@pytest.mark.parametrize('schedule', SCHEDULES)
+@pytest.mark.parametrize('dtype, tol', [(torch.float64, 1e-9), (torch.float32, 1e-4)])
+def testInverseLogSnr(schedule, dtype, tol):
+    schedule = schedule()
+    t = torch.linspace(1e-3, 1 - 1e-3, 999, dtype=dtype)
+    assert (schedule.inverseLogSnr(schedule.logSnr(t)) - t).abs().max() < tol
+
+
+@pytest.mark.parametrize('schedule', SCHEDULES)
+def testDlogSnr(schedule):
+    schedule = schedule()
+    t = torch.linspace(0.01, 0.99, 99, dtype=torch.float64, requires_grad=True)
+    assert torch.allclose(schedule.dlogSnr(t), torch.autograd.grad(schedule.logSnr(t).sum(), t)[0])
+
+
+@pytest.mark.parametrize('schedule', SCHEDULES)
+@pytest.mark.parametrize('target', ['score', 'noise'])
+def testLogSnrSamplingCancelsTheElboWeight(schedule, target):
+    path = varPreservingConditionalPath(schedule(), target)
+    model = conditionalDiffusionMatcher(path, zeroField(), sampling='logSnr', maxWeight=None)
+    torch.manual_seed(0)
+    t, q = model._sampleTimes(10000)
+    assert t.min() > 0.99e-3 and t.max() < 1 - 0.99e-3
+    width = torch.full_like(t, model.logSnrMax - model.logSnrMin)
+    assert torch.allclose(path.weight(t) / q, width, rtol=1e-3)
+
+
+@pytest.mark.parametrize('schedule', SCHEDULES)
+@pytest.mark.parametrize('target', TARGETS)
+def testElboLossMatchesClosedForm(schedule, target):
+    # Gaussian data has mmse S0^2 / (1 + S0^2 * SNR), so the integral over SNR is a log ratio
+    schedule = schedule()
+    model = conditionalDiffusionMatcher(varPreservingConditionalPath(schedule, target),
+                                        optimalField(schedule, target).double(),
+                                        sampling='logSnr', maxWeight=None)
+    torch.manual_seed(0)
+    loss = model.computeLoss(torch.randn(200000, 4, dtype=torch.float64) * S0 + MU)['totalLoss']
+    snr0, snr1 = torch.tensor([model.logSnrMin, model.logSnrMax]).exp()
+    assert torch.allclose(loss / 4, torch.log((1 + S0 ** 2 * snr1) / (1 + S0 ** 2 * snr0)).to(loss.dtype), rtol=0.02)
 
 
 @pytest.mark.parametrize('t, s', [(0.9, 0.85), (0.5, 0.45), (0.1, 0.05), (0.02, 0.01)])

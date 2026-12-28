@@ -135,10 +135,11 @@ class identityTimeEmbedding(concatTimeEmbedding):
 
 
 class fourierTimeEmbedding(concatTimeEmbedding):
-    def __init__(self, nDims: int, base: float=10000.0):
+    def __init__(self, nDims: int, base: float=10000.0, timeScale: float=1.):
+        # timeScale: multiplies t, see filmTimeEmbedding
         super().__init__()
         self.nDims = nDims
-        self.register_buffer('frequencies', sinusoidalFrequencies(nDims, base))
+        self.register_buffer('frequencies', timeScale * sinusoidalFrequencies(nDims, base))
 
     def forward(self, t: torch.Tensor) -> torch.Tensor:
         # (B,) or scalar/shared t -> (B, nDims) or (1, nDims)
@@ -155,7 +156,7 @@ class filmTimeEmbedding(timeEmbedding):
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None,
-                 zeroInit: bool = False):
+                 zeroInit: bool = False, timeScale: float = 1.):
         # dims: the output width of every FiLM-able layer, in order -
         #       i.e. exactly network.filmDims() for whichever network
         #       this pairs. One (gamma, beta) pair gets produced per entry
@@ -164,10 +165,15 @@ class filmTimeEmbedding(timeEmbedding):
         #       is then the identity at init (DiT's adaLN-Zero) and each
         #       modulated layer starts out as its unconditioned counterpart.
         #       With plain FiLM it would zero every modulated layer instead
+        # timeScale: multiplies t. The frequencies are meant for positions that
+        #       run into the thousands, so on t in [0, 1] most features barely
+        #       move; 1000 matches the integer steps of DDPM. It is part of the
+        #       frequencies buffer, so a checkpoint carries the scale it was
+        #       trained with
         super().__init__()
         self.nDims = nDims
         self.dims = dims
-        self.register_buffer('frequencies', sinusoidalFrequencies(nDims))
+        self.register_buffer('frequencies', timeScale * sinusoidalFrequencies(nDims))
 
         self.activation = activation if activation is not None else torch.nn.SiLU()
 
@@ -217,8 +223,8 @@ class adaNormTimeEmbedding(filmTimeEmbedding):
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None,
-                 zeroInit: bool = True):
-        super(adaNormTimeEmbedding, self).__init__(nDims, dims, hiddenDims, activation, zeroInit)
+                 zeroInit: bool = True, timeScale: float = 1.):
+        super(adaNormTimeEmbedding, self).__init__(nDims, dims, hiddenDims, activation, zeroInit, timeScale)
 
     @staticmethod
     def _modulate(out: torch.Tensor, gamma: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:

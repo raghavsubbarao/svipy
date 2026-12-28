@@ -135,7 +135,7 @@ class identityTimeEmbedding(concatTimeEmbedding):
 
 
 class fourierTimeEmbedding(concatTimeEmbedding):
-    def __init__(self, nDims: int, base: float=10000.0, timeScale: float=1.):
+    def __init__(self, nDims: int, base: float=10000.0, timeScale: float=1.0):
         # timeScale: multiplies t, see filmTimeEmbedding
         super().__init__()
         self.nDims = nDims
@@ -156,7 +156,7 @@ class filmTimeEmbedding(timeEmbedding):
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None,
-                 zeroInit: bool = False, timeScale: float = 1.):
+                 zeroInit: bool = False, timeScale: float=1.0):
         # dims: the output width of every FiLM-able layer, in order -
         #       i.e. exactly network.filmDims() for whichever network
         #       this pairs. One (gamma, beta) pair gets produced per entry
@@ -223,7 +223,7 @@ class adaNormTimeEmbedding(filmTimeEmbedding):
     def __init__(self, nDims: int, dims: List[int],
                  hiddenDims: Optional[List[int]] = None,
                  activation: Optional[torch.nn.Module] = None,
-                 zeroInit: bool = True, timeScale: float = 1.):
+                 zeroInit: bool = True, timeScale: float=1.0):
         super(adaNormTimeEmbedding, self).__init__(nDims, dims, hiddenDims, activation, zeroInit, timeScale)
 
     @staticmethod

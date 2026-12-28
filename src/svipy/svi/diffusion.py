@@ -340,8 +340,8 @@ class varPreservingConditionalPath(conditionalPath):
             return target / self.schedule.sigma(tx)
         elif self.target == 'noise':
             return -target / self.schedule.sigma(tx)
-        elif self.path.target == 'data':
-            a, b = self.path.schedule.alpha(t), self.path.schedule.sigma(t)
+        elif self.target == 'data':
+            a, b = self.schedule.alpha(t), self.schedule.sigma(t)
             return (a * target - xt) / (b * b).clamp(min=1e-8)
         else:
             raise Exception(f'Unknown target type: {self.path.target}')
@@ -365,11 +365,10 @@ class conditionalDiffusionMatcher(baseTorchModel):
             t = torch.rand(Xd.shape[0], device=self.device)
             qt = torch.ones_like(t)
         else:
-            # TODO: check this maths - especially for the total loss scaling below
             # oversample near t=1 via a Beta-like skew; q(t) is this density
             t = torch.rand(Xd.shape[0], device=self.device)
             t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
-            qt = torch.sqrt(2 * (1 - t) + 1e-4)  # avoid div-by-zero right at t=1
+            qt = 1. / torch.sqrt(2 * (1 - t) + 1e-4)  # avoid div-by-zero right at t=1
 
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)

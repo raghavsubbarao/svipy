@@ -10,12 +10,6 @@ SCHEDULES = [trigonometricVarPreservingNoiseSchedule, cosineDDPMVarPreservingNoi
              linearVarPreservingNoiseSchedule]
 TARGETS = ['score', 'noise', 'data']
 
-# strict, so these fail once the bug is fixed - delete the marker then
-perExampleDataBroken = pytest.mark.xfail(strict=True, raises=RuntimeError,
-                                         reason="toScore uses t instead of tx for the data target")
-skewedDensityWrong = pytest.mark.xfail(strict=True, raises=AssertionError,
-                                       reason="skewed t has density 1 / (2 sqrt(1 - t))")
-
 MU, S0 = 2., 0.5  # data ~ N(MU, S0^2), so every optimal prediction is known in closed form
 
 
@@ -56,9 +50,8 @@ def testWeightIsExactElbo(schedule, target):
     assert torch.allclose(varPreservingConditionalPath(schedule, target).weight(t), expected)
 
 
-@pytest.mark.parametrize('target, shared', [
-    ('score', True), ('score', False), ('noise', True), ('noise', False), ('data', True),
-    pytest.param('data', False, marks=perExampleDataBroken)])
+@pytest.mark.parametrize('target', TARGETS)
+@pytest.mark.parametrize('shared', [True, False])
 def testScoreRecoversTrueScore(target, shared):
     schedule = cosineDDPMVarPreservingNoiseSchedule()
     field = optimalField(schedule, target)
@@ -115,7 +108,6 @@ def testSamplersRecoverData(sampler, target, eta):
     assert abs(x.std() - S0) < 0.03
 
 
-@skewedDensityWrong
 def testSkewedSamplingKeepsTheLoss():
     # importance sampling t changes the variance of the loss, not its expectation
     path = varPreservingConditionalPath(trigonometricVarPreservingNoiseSchedule(), 'noise')

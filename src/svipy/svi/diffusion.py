@@ -63,6 +63,19 @@ class normalNoiseSchedule(noiseSchedule, abc.ABC):
         a, b = self.alpha(t), self.sigma(t)
         return (2. * b / a) * (a * self.dsigma(t) - b * self.dalpha(t))
 
+    def logSnr(self, t: torch.Tensor) -> torch.Tensor:
+        return 2. * (torch.log(self.alpha(t)) - torch.log(self.sigma(t)))
+
+    def dlogSnr(self, t: torch.Tensor) -> torch.Tensor:
+        return 2. * (self.dalpha(t) / self.alpha(t) - self.dsigma(t) / self.sigma(t))
+
+    def inverseLogSnr(self, logSnr: torch.Tensor) -> torch.Tensor:
+        """
+        The t at which logSnr(t) takes the given value. Only needed to sample
+        times uniformly in log-SNR, so it is optional for a schedule.
+        """
+        raise NotImplementedError(f'{type(self).__name__} does not define inverseLogSnr')
+
 
 class reversedNoiseSchedule(normalNoiseSchedule):
     """
@@ -250,6 +263,10 @@ class trigonometricVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
     def dsigma(self, t):
         return torch.cos(t * torch.pi / 2.) * torch.pi / 2.
 
+    def inverseLogSnr(self, logSnr):
+        # sigma / alpha = tan(pi t / 2)
+        return torch.atan(torch.exp(-logSnr / 2.)) * 2. / torch.pi
+
 
 class cosineDDPMVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
     def __init__(self, s=0.008):
@@ -268,6 +285,13 @@ class cosineDDPMVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
     def dalpha(self, t):
         return -torch.sin(self._g(t)) * self.a / self.cosB
 
+    def inverseLogSnr(self, logSnr):
+        # cos(g) = cosB * alpha with alpha^2 = sigmoid(logSnr). atan2 rather than
+        # acos, which loses precision near t=0 where cos(g) is almost 1
+        cosG2 = self.cosB ** 2 * torch.sigmoid(logSnr)
+        sinG2 = math.sin(self.b) ** 2 + self.cosB ** 2 * torch.sigmoid(-logSnr)
+        return (torch.atan2(torch.sqrt(sinG2), torch.sqrt(cosG2)) - self.b) / self.a
+
 
 class linearVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
     def __init__(self, betaMin=0.1, betaMax=20.0):
@@ -283,6 +307,14 @@ class linearVarPreservingNoiseSchedule(varPreservingNoiseSchedule):
 
     def dalpha(self, t):
         return - self.beta(t) * self.alpha(t) / 2.0
+
+    def inverseLogSnr(self, logSnr):
+        # -log alpha^2 = betaMin * t + (betaMax - betaMin) * t^2 / 2 = softplus(-logSnr),
+        # solved for the positive root in the form that does not cancel near t=0
+        c = torch.nn.functional.softplus(-logSnr)
+        return 2. * c / (self.betaMin + torch.sqrt(
+            self.betaMin ** 2 + 2. * (self.betaMax - self.betaMin) * c
+        ))
 
 
 class varPreservingConditionalPath(conditionalPath):
@@ -328,7 +360,7 @@ class varPreservingConditionalPath(conditionalPath):
             a, b = self.schedule.alpha(t), self.schedule.sigma(t)
             dr = 2. * (a * self.schedule.dsigma(t) - b * self.schedule.dalpha(t))
             if self.target == 'data':
-                return dr * a / torch.pow(b, 3).clamp(min=1e-8)
+                return dr * a / torch.pow(b, 3).clamp(min=1e-12)
             elif self.target in ('noise', 'score'):
                 return dr / (a * b).clamp(min=1e-8)
             else:
@@ -344,32 +376,47 @@ class varPreservingConditionalPath(conditionalPath):
             a, b = self.schedule.alpha(tx), self.schedule.sigma(tx)
             return (a * target - xt) / (b * b).clamp(min=1e-8)
         else:
-            raise Exception(f'Unknown target type: {self.path.target}')
+            raise Exception(f'Unknown target type: {self.target}')
 
 
 class conditionalDiffusionMatcher(baseTorchModel):
     def __init__(self, pathGenerator: conditionalPath,
                  scoreField: timeConditionedField,
-                 sampling='uniform', maxWeight: Optional[float] = 20.):
+                 sampling='uniform', maxWeight: Optional[float] = 20.,
+                 tEps: float = 1e-3):
         super(conditionalDiffusionMatcher, self).__init__()
+        assert sampling in ['uniform', 'skewed', 'logSnr'], f'Unknown sampling: {sampling}'
         self.pathGenerator = pathGenerator
         self.scoreField = scoreField
         self.sampling = sampling
         self.maxWeight = maxWeight
 
+        if sampling == 'logSnr':
+            # log-SNR is infinite at t=0 and t=1, so stop tEps short of both
+            ends = pathGenerator.schedule.logSnr(
+                torch.tensor([1. - tEps, tEps], dtype=torch.float64)
+            )
+            self.logSnrMin, self.logSnrMax = ends.tolist()
+
+        def _sampleTimes(self, n: int) -> Tuple[torch.Tensor, torch.Tensor]:
+            """
+            :return: n times t and the density q(t) they were drawn from
+            """
+            u = torch.rand(n, device=self.device)
+            if self.sampling == 'uniform':
+                return u, torch.ones_like(u)
+            elif self.sampling == 'skewed':
+                t = 1 - (1 - u) * (1 - u)  # skews samples toward 1; q(t) = 1 / (2 sqrt(1 - t))
+                return t, 1. / (2 * torch.sqrt(1 - t) + 1e-4)  # avoid div-by-zero right at t=1
+            else:
+                schedule, width = (self.pathGenerator.schedule, self.logSnrMax - self.logSnrMin)
+                t = schedule.inverseLogSnr(self.logSnrMin + width * u)
+                return t, schedule.dlogSnr(t).abs() / width
+
     def computeLoss(self, data) -> dict:
         Xd = data.to(self.device)
         Xn = torch.randn_like(Xd, device=self.device)
-
-        if self.sampling == 'uniform':
-            t = torch.rand(Xd.shape[0], device=self.device)
-            qt = torch.ones_like(t)
-        else:
-            # oversample near t=1 via a Beta-like skew; q(t) is this density
-            t = torch.rand(Xd.shape[0], device=self.device)
-            t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
-            qt = 1. / (2 * torch.sqrt(1 - t) + 1e-4)  # avoid div-by-zero right at t=1
-
+        t, qt = self._sampleTimes(Xd.shape[0])
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)
         weight = self.pathGenerator.weight(t)

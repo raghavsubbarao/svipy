@@ -11,11 +11,10 @@ SCHEDULES = [trigonometricVarPreservingNoiseSchedule, cosineDDPMVarPreservingNoi
 TARGETS = ['score', 'noise', 'data']
 
 # strict, so these fail once the bug is fixed - delete the marker then
-dataToScoreBroken = pytest.mark.xfail(strict=True, raises=AttributeError,
-                                      reason="toScore reads self.path for the data target")
+perExampleDataBroken = pytest.mark.xfail(strict=True, raises=RuntimeError,
+                                         reason="toScore uses t instead of tx for the data target")
 skewedDensityWrong = pytest.mark.xfail(strict=True, raises=AssertionError,
                                        reason="skewed t has density 1 / (2 sqrt(1 - t))")
-SCORE_TARGETS = ['score', 'noise', pytest.param('data', marks=dataToScoreBroken)]
 
 MU, S0 = 2., 0.5  # data ~ N(MU, S0^2), so every optimal prediction is known in closed form
 
@@ -57,8 +56,9 @@ def testWeightIsExactElbo(schedule, target):
     assert torch.allclose(varPreservingConditionalPath(schedule, target).weight(t), expected)
 
 
-@pytest.mark.parametrize('target', SCORE_TARGETS)
-@pytest.mark.parametrize('shared', [True, False])
+@pytest.mark.parametrize('target, shared', [
+    ('score', True), ('score', False), ('noise', True), ('noise', False), ('data', True),
+    pytest.param('data', False, marks=perExampleDataBroken)])
 def testScoreRecoversTrueScore(target, shared):
     schedule = cosineDDPMVarPreservingNoiseSchedule()
     field = optimalField(schedule, target)
@@ -104,7 +104,7 @@ def testMaxWeightOneIsUniform():
 
 
 @pytest.mark.parametrize('sampler', [ancestralGaussianSampler, eulerMaruyamaSampler])
-@pytest.mark.parametrize('target', SCORE_TARGETS)
+@pytest.mark.parametrize('target', TARGETS)
 @pytest.mark.parametrize('eta', [0., 1.])
 def testSamplersRecoverData(sampler, target, eta):
     torch.manual_seed(0)

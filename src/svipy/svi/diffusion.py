@@ -393,25 +393,23 @@ class conditionalDiffusionMatcher(baseTorchModel):
 
         if sampling == 'logSnr':
             # log-SNR is infinite at t=0 and t=1, so stop tEps short of both
-            ends = pathGenerator.schedule.logSnr(
-                torch.tensor([1. - tEps, tEps], dtype=torch.float64)
-            )
+            ends = pathGenerator.schedule.logSnr(torch.tensor([1. - tEps, tEps], dtype=torch.float64))
             self.logSnrMin, self.logSnrMax = ends.tolist()
 
-        def _sampleTimes(self, n: int) -> Tuple[torch.Tensor, torch.Tensor]:
-            """
-            :return: n times t and the density q(t) they were drawn from
-            """
-            u = torch.rand(n, device=self.device)
-            if self.sampling == 'uniform':
-                return u, torch.ones_like(u)
-            elif self.sampling == 'skewed':
-                t = 1 - (1 - u) * (1 - u)  # skews samples toward 1; q(t) = 1 / (2 sqrt(1 - t))
-                return t, 1. / (2 * torch.sqrt(1 - t) + 1e-4)  # avoid div-by-zero right at t=1
-            else:
-                schedule, width = (self.pathGenerator.schedule, self.logSnrMax - self.logSnrMin)
-                t = schedule.inverseLogSnr(self.logSnrMin + width * u)
-                return t, schedule.dlogSnr(t).abs() / width
+    def _sampleTimes(self, n: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        :return: n times t and the density q(t) they were drawn from
+        """
+        u = torch.rand(n, device=self.device)
+        if self.sampling == 'uniform':
+            return u, torch.ones_like(u)
+        elif self.sampling == 'skewed':
+            t = 1 - (1 - u) * (1 - u)  # skews samples toward 1; q(t) = 1 / (2 sqrt(1 - t))
+            return t, 1. / (2 * torch.sqrt(1 - t) + 1e-4)  # avoid div-by-zero right at t=1
+        else:
+            schedule, width = (self.pathGenerator.schedule, self.logSnrMax - self.logSnrMin)
+            t = schedule.inverseLogSnr(self.logSnrMin + width * u)
+            return t, schedule.dlogSnr(t).abs() / width
 
     def computeLoss(self, data) -> dict:
         Xd = data.to(self.device)

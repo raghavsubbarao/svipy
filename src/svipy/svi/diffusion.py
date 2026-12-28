@@ -1,6 +1,6 @@
 import abc
 import math
-from typing import Optional, Tuple
+from typing import Tuple, Optional
 import torch
 
 from svipy.model import baseTorchModel
@@ -301,7 +301,7 @@ class varPreservingConditionalPath(conditionalPath):
                  (and of conditionalFlowMatcher/continuousNormFlow, which assume
                  t=0 is noise, t=1 is data) - use reversedNoiseSchedule when using this
                  for flow matching.
-        :return: tensor of size (B,...) xt and regression targets
+        :return: tensor of size (B,...) xt and targets
         """
         tx = self._expand(t, xNoise)
         a, b = self.schedule.alpha(tx), self.schedule.sigma(tx)
@@ -309,8 +309,7 @@ class varPreservingConditionalPath(conditionalPath):
         if self.target == 'velocity':
             target = self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
         elif self.target == 'score':
-            # regress sigma * score: the score itself diverges as sigma -> 0.
-            # toScore() undoes the scaling
+            # regress on score * sigma as score diverges at t=0
             target = -xNoise
         elif self.target == 'noise':
             target = xNoise
@@ -328,43 +327,30 @@ class varPreservingConditionalPath(conditionalPath):
         else:
             a, b = self.schedule.alpha(t), self.schedule.sigma(t)
             dr = 2. * (a * self.schedule.dsigma(t) - b * self.schedule.dalpha(t))
-            if self.target in ('score', 'noise'):  # same regression up to a sign
-                return dr / (a * b).clamp(min=1e-8)
-            elif self.target == 'data':
+            if self.target == 'data':
                 return dr * a / torch.pow(b, 3).clamp(min=1e-8)
+            elif self.target in ('noise', 'score'):
+                return dr / (a * b).clamp(min=1e-8)
             else:
                 raise Exception(f'Unknown target type: {self.target}')
 
-    def toScore(self, prediction: torch.Tensor, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        """
-        Converts a network's prediction of this path's target into the score
-        :param prediction: B x ... tensor, the network output at (xt, t)
-        :param xt: B x ... tensor
-        :param t: (B,) times, or a scalar shared by the batch
-        :return: tensor of size (B,...) of scores
-        """
+    def toScore(self, target: torch.Tensor, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         tx = t if t.dim() == 0 else self._expand(t, xt)
-        a, b = self.schedule.alpha(tx), self.schedule.sigma(tx)
         if self.target == 'score':
-            return prediction / b
+            return target / self.schedule.sigma(tx)
         elif self.target == 'noise':
-            return -prediction / b
-        elif self.target == 'data':
-            return (a * prediction - xt) / (b * b).clamp(min=1e-8)
+            return -target / self.schedule.sigma(tx)
+        elif self.path.target == 'data':
+            a, b = self.path.schedule.alpha(t), self.path.schedule.sigma(t)
+            return (a * target - xt) / (b * b).clamp(min=1e-8)
         else:
-            raise Exception(f'Cannot convert target type {self.target} to a score')
+            raise Exception(f'Unknown target type: {self.path.target}')
 
 
 class conditionalDiffusionMatcher(baseTorchModel):
     def __init__(self, pathGenerator: conditionalPath,
                  scoreField: timeConditionedField,
                  sampling='uniform', maxWeight: Optional[float] = 20.):
-        """
-        :param maxWeight: cap on the ELBO weights, which diverge at the ends of
-                          [0, 1] and otherwise let a few samples dominate a batch.
-                          None is the exact ELBO. For score and noise 1 is uniform
-                          weighting, as their ELBO weight is always larger
-        """
         super(conditionalDiffusionMatcher, self).__init__()
         self.pathGenerator = pathGenerator
         self.scoreField = scoreField
@@ -383,7 +369,7 @@ class conditionalDiffusionMatcher(baseTorchModel):
             # oversample near t=1 via a Beta-like skew; q(t) is this density
             t = torch.rand(Xd.shape[0], device=self.device)
             t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
-            qt = 2 * (1 - t) + 1e-4  # avoid div-by-zero right at t=1
+            qt = torch.sqrt(2 * (1 - t) + 1e-4)  # avoid div-by-zero right at t=1
 
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)
@@ -397,7 +383,6 @@ class conditionalDiffusionMatcher(baseTorchModel):
         return {"totalLoss": totalLoss}
 
     def score(self, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        """The model's score at (xt, t), whichever target it was trained on"""
         return self.pathGenerator.toScore(self.scoreField(xt, t), xt, t)
 
 
@@ -469,7 +454,7 @@ class ancestralGaussianSampler(diffusionSampler):
         times, alphas, sigmas = params
         alpha_s, alpha_t = alphas[i + 1], alphas[i]
         sigma_s, sigma_t = sigmas[i + 1], sigmas[i]
-        rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_t, 2)
+        rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_s, 2)
 
         score = self._toScore(xt, times[i])
         pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)

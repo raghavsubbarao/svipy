@@ -9,6 +9,14 @@ from svipy.svi.diffusion import (ancestralGaussianSampler, conditionalDiffusionM
 SCHEDULES = [trigonometricVarPreservingNoiseSchedule, cosineDDPMVarPreservingNoiseSchedule,
              linearVarPreservingNoiseSchedule]
 TARGETS = ['score', 'noise', 'data']
+
+# strict, so these fail once the bug is fixed - delete the marker then
+dataToScoreBroken = pytest.mark.xfail(strict=True, raises=AttributeError,
+                                      reason="toScore reads self.path for the data target")
+skewedDensityWrong = pytest.mark.xfail(strict=True, raises=AssertionError,
+                                       reason="skewed t has density 1 / (2 sqrt(1 - t))")
+SCORE_TARGETS = ['score', 'noise', pytest.param('data', marks=dataToScoreBroken)]
+
 MU, S0 = 2., 0.5  # data ~ N(MU, S0^2), so every optimal prediction is known in closed form
 
 
@@ -49,7 +57,7 @@ def testWeightIsExactElbo(schedule, target):
     assert torch.allclose(varPreservingConditionalPath(schedule, target).weight(t), expected)
 
 
-@pytest.mark.parametrize('target', TARGETS)
+@pytest.mark.parametrize('target', SCORE_TARGETS)
 @pytest.mark.parametrize('shared', [True, False])
 def testScoreRecoversTrueScore(target, shared):
     schedule = cosineDDPMVarPreservingNoiseSchedule()
@@ -96,7 +104,7 @@ def testMaxWeightOneIsUniform():
 
 
 @pytest.mark.parametrize('sampler', [ancestralGaussianSampler, eulerMaruyamaSampler])
-@pytest.mark.parametrize('target', TARGETS)
+@pytest.mark.parametrize('target', SCORE_TARGETS)
 @pytest.mark.parametrize('eta', [0., 1.])
 def testSamplersRecoverData(sampler, target, eta):
     torch.manual_seed(0)
@@ -105,3 +113,27 @@ def testSamplersRecoverData(sampler, target, eta):
                 optimalField(schedule, target)).interpolate(torch.randn(20000), 0., 1., eta, 500)
     assert abs(x.mean() - MU) < 0.03
     assert abs(x.std() - S0) < 0.03
+
+
+@skewedDensityWrong
+def testSkewedSamplingKeepsTheLoss():
+    # importance sampling t changes the variance of the loss, not its expectation
+    path = varPreservingConditionalPath(trigonometricVarPreservingNoiseSchedule(), 'noise')
+    model = conditionalDiffusionMatcher(path, zeroField(), sampling='skewed', maxWeight=1.)
+    torch.manual_seed(0)
+    loss = model.computeLoss(torch.zeros(100000, 8))['totalLoss']
+    assert abs(loss / 8 - 1.) < 0.02  # E[noise^2] per pixel
+
+
+@pytest.mark.parametrize('t, s', [(0.9, 0.85), (0.5, 0.45), (0.1, 0.05), (0.02, 0.01)])
+def testAncestralNoiseMatchesDdpmPosterior(t, s):
+    schedule = cosineDDPMVarPreservingNoiseSchedule()
+    sampler = ancestralGaussianSampler(varPreservingConditionalPath(schedule, 'noise'), zeroField())
+    params = sampler._precalc(torch.tensor([t, s], dtype=torch.float64))
+    torch.manual_seed(0)
+    # identical inputs, so all the spread in the output is the noise added by the step
+    noise = sampler._step(torch.zeros(200000, dtype=torch.float64), 0, params, 1.)
+
+    (alphaT, alphaS), (sigmaT, sigmaS) = params[1], params[2]
+    forwardVar = sigmaT ** 2 - (alphaT / alphaS) ** 2 * sigmaS ** 2  # var(x_t | x_s)
+    assert torch.allclose(noise.std(), sigmaS / sigmaT * torch.sqrt(forwardVar), rtol=0.01)

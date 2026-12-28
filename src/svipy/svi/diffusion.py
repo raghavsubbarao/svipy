@@ -1,6 +1,6 @@
 import abc
 import math
-from typing import Tuple
+from typing import Tuple, Optional
 import torch
 
 from svipy.model import baseTorchModel
@@ -301,7 +301,7 @@ class varPreservingConditionalPath(conditionalPath):
                  (and of conditionalFlowMatcher/continuousNormFlow, which assume
                  t=0 is noise, t=1 is data) - use reversedNoiseSchedule when using this
                  for flow matching.
-        :return: tensor of size (B,...) xt and scores
+        :return: tensor of size (B,...) xt and targets
         """
         tx = self._expand(t, xNoise)
         a, b = self.schedule.alpha(tx), self.schedule.sigma(tx)
@@ -309,7 +309,8 @@ class varPreservingConditionalPath(conditionalPath):
         if self.target == 'velocity':
             target = self.schedule.dalpha(tx) * xData + self.schedule.dsigma(tx) * xNoise
         elif self.target == 'score':
-            target = -xNoise / b
+            # regress on score * sigma as score diverges at t=0
+            target = -xNoise
         elif self.target == 'noise':
             target = xNoise
         elif self.target == 'data':
@@ -326,25 +327,35 @@ class varPreservingConditionalPath(conditionalPath):
         else:
             a, b = self.schedule.alpha(t), self.schedule.sigma(t)
             dr = 2. * (a * self.schedule.dsigma(t) - b * self.schedule.dalpha(t))
-            if self.target == 'score':
-                return dr * b / a.clamp(min=1e-8)
-            elif self.target == 'noise':
-                return dr / (a * b).clamp(min=1e-8)
-            elif self.target == 'data':
+            if self.target == 'data':
                 return dr * a / torch.pow(b, 3).clamp(min=1e-8)
+            elif self.target in ('noise', 'score'):
+                return dr / (a * b).clamp(min=1e-8)
             else:
                 raise Exception(f'Unknown target type: {self.target}')
+
+    def toScore(self, target: torch.Tensor, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        tx = t if t.dim() == 0 else self._expand(t, xt)
+        if self.target == 'score':
+            return target / self.schedule.sigma(tx)
+        elif self.target == 'noise':
+            return -target / self.schedule.sigma(tx)
+        elif self.path.target == 'data':
+            a, b = self.path.schedule.alpha(t), self.path.schedule.sigma(t)
+            return (a * target - xt) / (b * b).clamp(min=1e-8)
+        else:
+            raise Exception(f'Unknown target type: {self.path.target}')
 
 
 class conditionalDiffusionMatcher(baseTorchModel):
     def __init__(self, pathGenerator: conditionalPath,
                  scoreField: timeConditionedField,
-                 sampling='uniform', reweight=True):
+                 sampling='uniform', maxWeight: Optional[float] = 20.):
         super(conditionalDiffusionMatcher, self).__init__()
         self.pathGenerator = pathGenerator
         self.scoreField = scoreField
         self.sampling = sampling
-        self.reweight = reweight
+        self.maxWeight = maxWeight
 
     def computeLoss(self, data) -> dict:
         Xd = data.to(self.device)
@@ -358,16 +369,21 @@ class conditionalDiffusionMatcher(baseTorchModel):
             # oversample near t=1 via a Beta-like skew; q(t) is this density
             t = torch.rand(Xd.shape[0], device=self.device)
             t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
-            qt = 2 * (1 - t) + 1e-4  # avoid div-by-zero right at t=1
+            qt = torch.sqrt(2 * (1 - t) + 1e-4)  # avoid div-by-zero right at t=1
 
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)
         weight = self.pathGenerator.weight(t)
+        if self.maxWeight is not None:
+            weight = weight.clamp(max=self.maxWeight)
 
         perExample = torch.sum(torch.square(Vt - Ut).flatten(start_dim=1), dim=1)
         totalLoss = torch.mean(weight * perExample / qt)
 
         return {"totalLoss": totalLoss}
+
+    def score(self, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+        return self.pathGenerator.toScore(self.scoreField(xt, t), xt, t)
 
 
 class diffusionSampler(torch.nn.Module, abc.ABC):
@@ -390,15 +406,7 @@ class diffusionSampler(torch.nn.Module, abc.ABC):
         self.tEps = tEps
 
     def _toScore(self, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
-        if self.path.target == 'score':
-            return self.field(xt, t)
-        elif self.path.target == 'noise':
-            return -self.field(xt, t) / self.path.schedule.sigma(t)
-        elif self.path.target == 'data':
-            a, b = self.path.schedule.alpha(t), self.path.schedule.sigma(t)
-            return (a * self.field(xt, t) - xt) / (b * b).clamp(min=1e-8)
-        else:
-            raise Exception(f'Unknown target type: {self.path.target}')
+        return self.path.toScore(self.field(xt, t), xt, t)
 
     @abc.abstractmethod
     def _step(self, xt: torch.Tensor, i: int, params: Tuple[torch.Tensor], eta: float) -> torch.Tensor:
@@ -446,7 +454,7 @@ class ancestralGaussianSampler(diffusionSampler):
         times, alphas, sigmas = params
         alpha_s, alpha_t = alphas[i + 1], alphas[i]
         sigma_s, sigma_t = sigmas[i + 1], sigmas[i]
-        rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_t, 2)
+        rho_t, rho_s = torch.pow(alpha_t / sigma_t, 2), torch.pow(alpha_s / sigma_s, 2)
 
         score = self._toScore(xt, times[i])
         pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)

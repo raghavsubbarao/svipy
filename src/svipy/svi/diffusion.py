@@ -341,7 +341,7 @@ class varPreservingConditionalPath(conditionalPath):
         elif self.target == 'noise':
             return -target / self.schedule.sigma(tx)
         elif self.target == 'data':
-            a, b = self.schedule.alpha(t), self.schedule.sigma(t)
+            a, b = self.schedule.alpha(tx), self.schedule.sigma(tx)
             return (a * target - xt) / (b * b).clamp(min=1e-8)
         else:
             raise Exception(f'Unknown target type: {self.path.target}')
@@ -368,7 +368,7 @@ class conditionalDiffusionMatcher(baseTorchModel):
             # oversample near t=1 via a Beta-like skew; q(t) is this density
             t = torch.rand(Xd.shape[0], device=self.device)
             t = 1 - (1 - t) * (1 - t)  # skews samples toward 1; q(t) = 2(1-t)
-            qt = 1. / torch.sqrt(2 * (1 - t) + 1e-4)  # avoid div-by-zero right at t=1
+            qt = 1. / (2 * torch.sqrt(1 - t) + 1e-4)  # avoid div-by-zero right at t=1
 
         Xt, Ut = self.pathGenerator(Xn, Xd, t)
         Vt = self.scoreField(Xt, t)

@@ -136,7 +136,6 @@ class identityTimeEmbedding(concatTimeEmbedding):
 
 class fourierTimeEmbedding(concatTimeEmbedding):
     def __init__(self, nDims: int, base: float=10000.0, timeScale: float=1.0):
-        # timeScale: multiplies t, see filmTimeEmbedding
         super().__init__()
         self.nDims = nDims
         self.register_buffer('frequencies', timeScale * sinusoidalFrequencies(nDims, base))
@@ -165,11 +164,6 @@ class filmTimeEmbedding(timeEmbedding):
         #       is then the identity at init (DiT's adaLN-Zero) and each
         #       modulated layer starts out as its unconditioned counterpart.
         #       With plain FiLM it would zero every modulated layer instead
-        # timeScale: multiplies t. The frequencies are meant for positions that
-        #       run into the thousands, so on t in [0, 1] most features barely
-        #       move; 1000 matches the integer steps of DDPM. It is part of the
-        #       frequencies buffer, so a checkpoint carries the scale it was
-        #       trained with
         super().__init__()
         self.nDims = nDims
         self.dims = dims

@@ -360,7 +360,7 @@ class varPreservingConditionalPath(conditionalPath):
             a, b = self.schedule.alpha(t), self.schedule.sigma(t)
             dr = 2. * (a * self.schedule.dsigma(t) - b * self.schedule.dalpha(t))
             if self.target == 'data':
-                return dr * a / torch.pow(b, 3).clamp(min=1e-12)  # sigma^3 is already 4e-9 at t=1e-3
+                return dr * a / torch.pow(b, 3).clamp(min=1e-12)
             elif self.target in ('noise', 'score'):
                 return dr / (a * b).clamp(min=1e-8)
             else:
@@ -380,19 +380,6 @@ class varPreservingConditionalPath(conditionalPath):
 
 
 class conditionalDiffusionMatcher(baseTorchModel):
-    """
-    maxWeight decides WHICH objective is trained: None is the exact ELBO weight,
-    a number caps it (1. is a uniform weight for the score and noise targets).
-    sampling only decides how t is drawn. The loss is divided by the density
-    q(t), so its expectation does not depend on it, only its variance:
-        'uniform' - t ~ U(0, 1)
-        'skewed'  - more samples near t=1
-        'logSnr'  - uniform in log-SNR over [tEps, 1 - tEps]. For score and noise
-                    q(t) is proportional to the ELBO weight, so weight / q is constant.
-    To train the ELBO itself use sampling='logSnr', maxWeight=None with a score or
-    noise target. The loss is then twice the diffusion term of the negative ELBO in
-    nats, over [tEps, 1 - tEps] and without the prior and reconstruction terms.
-    """
     def __init__(self, pathGenerator: conditionalPath,
                  scoreField: timeConditionedField,
                  sampling='uniform', maxWeight: Optional[float] = 20.,

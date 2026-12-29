@@ -206,3 +206,24 @@ def test_adanorm_zero_init_by_default():
 def test_random_init_is_not_zero(make):
     gamma, beta = make()(torch.rand(3))[0]
     assert gamma.abs().sum() > 0
+
+
+# ------------------------ time scale ------------------------
+
+@pytest.mark.parametrize("make", [lambda **k: fourierTimeEmbedding(D, **k),
+                                  lambda **k: filmTimeEmbedding(D, [3], **k),
+                                  lambda **k: adaNormTimeEmbedding(D, [3], zeroInit=False, **k)],
+                         ids=["fourier", "film", "adanorm"])
+def test_time_scale_multiplies_t(make):
+    def flat(out):
+        return out if torch.is_tensor(out) else torch.cat([x for pair in out for x in pair], dim=-1)
+    plain, scaled = make(), make(timeScale=1000.)
+    t = torch.rand(4)
+    # copy the weights but not the frequencies, which hold the scale
+    plain.load_state_dict({k: v for k, v in scaled.state_dict().items() if k != "frequencies"}, strict=False)
+    assert torch.allclose(flat(scaled(t)), flat(plain(1000. * t)), atol=1e-3)
+    assert not torch.allclose(flat(scaled(t)), flat(plain(t)), atol=1e-1)
+
+    # a checkpoint carries its own scale
+    plain.load_state_dict(scaled.state_dict())
+    assert torch.equal(flat(plain(t)), flat(scaled(t)))

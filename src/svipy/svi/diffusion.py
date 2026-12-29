@@ -502,9 +502,8 @@ class ancestralGaussianSampler(diffusionSampler):
 
         score = self._toScore(xt, times[i])
         pred = (alpha_s / alpha_t) * (xt + sigma_t * sigma_t * score)
-        pred = pred - torch.sqrt(1 - eta + eta * rho_t / rho_s) * sigma_s * sigma_t * score
-
-        return pred + torch.sqrt(eta * (1 - rho_t / rho_s)) * sigma_s * torch.randn_like(xt, device=xt.device)
+        pred = pred - torch.sqrt(1 - eta * eta * (1- rho_t / rho_s)) * sigma_s * sigma_t * score
+        return pred + eta * torch.sqrt(1 - rho_t / rho_s) * sigma_s * torch.randn_like(xt, device=xt.device)
 
 
 class eulerMaruyamaSampler(diffusionSampler):

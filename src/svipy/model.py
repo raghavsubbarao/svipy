@@ -382,13 +382,17 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                   gradientClippingNorm: Optional[float] = None,
                   emaDecay: Optional[float] = None,
                   startEpoch: int = 0,
-                  keepAllCheckpoints: bool = True):
+                  keepAllCheckpoints: bool = True,
+                  validSeed: Optional[int] = 0):
         """
         :param keepAllCheckpoints: True writes <checkPointName>-<epoch>.model every
                epoch. False keeps only <checkPointName>-latest.model and
                <checkPointName>-best.model, overwriting them as training goes on.
                Best is the earlyStopper's best epoch, or without one the lowest
                validation loss once any annealing is done.
+        :param validSeed: seeds the random draws of every validation pass, so that
+               its loss only changes when the model does. Training randomness is
+               not affected. None draws afresh every epoch.
         """
 
         if earlyStopper is not None and validDataLoader is None:
@@ -447,11 +451,14 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                 self.eval()
 
                 totals, nBatches = {}, 0
-                for data in validDataLoader:
-                    losses = self.validStep(data)
-                    for name, loss in losses.items():
-                        totals[name] = totals.get(name, 0.0) + loss.item()
-                    nBatches += 1
+                with torch.random.fork_rng(enabled=validSeed is not None):
+                    if validSeed is not None:
+                        torch.manual_seed(validSeed)
+                    for data in validDataLoader:
+                        losses = self.validStep(data)
+                        for name, loss in losses.items():
+                            totals[name] = totals.get(name, 0.0) + loss.item()
+                        nBatches += 1
 
                 validMetrics = {name: total / nBatches for name, total in totals.items()}
                 validationLoss = validMetrics['totalLoss']

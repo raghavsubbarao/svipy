@@ -178,3 +178,16 @@ def testAncestralNoiseMatchesDdpmPosterior(t, s):
     (alphaT, alphaS), (sigmaT, sigmaS) = params[1], params[2]
     forwardVar = sigmaT ** 2 - (alphaT / alphaS) ** 2 * sigmaS ** 2  # var(x_t | x_s)
     assert torch.allclose(noise.std(), sigmaS / sigmaT * torch.sqrt(forwardVar), rtol=0.01)
+
+
+@pytest.mark.parametrize('eta', [0.2, 0.5, 0.8, 1.])
+def testEtaMeansTheSameInBothSamplers(eta):
+    # over a small step both samplers should add the same noise, of std eta * g * sqrt(dt)
+    path = varPreservingConditionalPath(cosineDDPMVarPreservingNoiseSchedule(), 'noise')
+    times = torch.tensor([0.5, 0.499], dtype=torch.float64)
+    stds = []
+    for cls in (ancestralGaussianSampler, eulerMaruyamaSampler):
+        sampler = cls(path, zeroField())
+        torch.manual_seed(0)
+        stds.append(sampler._step(torch.zeros(10000, dtype=torch.float64), 0, sampler._precalc(times), eta).std())
+    assert torch.allclose(*stds, rtol=0.01)

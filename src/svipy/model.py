@@ -1,6 +1,8 @@
 import abc
 import contextlib
 import copy
+import os
+import shutil
 
 import torch
 from tqdm.auto import tqdm
@@ -49,6 +51,16 @@ class earlyStopping:
             self.numBadEpochs += 1
 
         return self.numBadEpochs >= self.patience
+
+    def state_dict(self) -> dict:
+        return {'best': self.best, 'bestEpoch': self.bestEpoch,
+                'numBadEpochs': self.numBadEpochs, 'bestState': self.__bestState}
+
+    def load_state_dict(self, state: dict) -> None:
+        self.best = state['best']
+        self.bestEpoch = state['bestEpoch']
+        self.numBadEpochs = state['numBadEpochs']
+        self.__bestState = state['bestState']
 
     def restore(self, model: torch.nn.Module) -> None:
         if self.restoreBestWeights and self.__bestState is not None:
@@ -100,6 +112,9 @@ class baseLossTracker:
     def clear(self):
         self.__losses = []
 
+    def truncate(self, n: int):
+        self.__losses = self.__losses[:n]
+
     def updateState(self, loss):
         self.__losses.append(loss)
 
@@ -135,6 +150,10 @@ class lossTrackerCollection:
     def clear(self):
         for tracker in self.__trackers.values():
             tracker.clear()
+
+    def truncate(self, n: int):
+        for tracker in self.__trackers.values():
+            tracker.truncate(n)
 
     def plot(self, axes: dict, **lineKwargs):
         """
@@ -288,6 +307,69 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
     def validStep(self, data):
         return self.computeLoss(data)
 
+    def saveCheckpoint(self, path: str, epoch: int,
+                       optimizer: Optional[torch.optim.Optimizer] = None,
+                       scheduler: Optional[torch.optim.lr_scheduler.LRScheduler] = None,
+                       earlyStopper: Optional[earlyStopping] = None) -> None:
+        """
+        Saves everything needed to resume after `epoch` (counted from 0).
+        """
+        checkpoint = {'epoch': epoch, 'model_state_dict': self.state_dict(),
+                      'train_trackers': self.trainTrackers,
+                      'epoch_trackers': self.epochTrackers}
+        if self.emaShadow is not None:
+            checkpoint['ema_state_dict'] = self.emaShadow
+            checkpoint['ema_decay'] = self.emaDecay
+        for name, item in (('optimizer', optimizer), ('scheduler', scheduler), ('early_stopper', earlyStopper)):
+            if item is not None:
+                checkpoint[f'{name}_state_dict'] = item.state_dict()
+        # write to a temporary file first, so a crash cannot leave a broken checkpoint at path
+        torch.save(checkpoint, f'{path}.tmp')
+        os.replace(f'{path}.tmp', path)
+
+    def loadCheckpoint(self, path: str,
+                       optimizer: Optional[torch.optim.Optimizer] = None,
+                       scheduler: Optional[torch.optim.lr_scheduler.LRScheduler] = None,
+                       earlyStopper: Optional[earlyStopping] = None) -> int:
+        """
+        Restores the weights, EMA weights and loss history, plus the state of
+        whichever of optimizer, scheduler and earlyStopper are passed in. Their
+        saved state replaces settings such as the learning rate, so leave one
+        out to start it afresh.
+        :return: the epoch to resume from, to pass to trainLoop as startEpoch
+        """
+        # load to the CPU: each load_state_dict below copies to the right device
+        with torch.serialization.safe_globals([lossTrackerCollection, baseLossTracker]):
+            checkpoint = torch.load(path, map_location='cpu', weights_only=True)
+
+        items = {'optimizer': optimizer, 'scheduler': scheduler, 'early_stopper': earlyStopper}
+        items = {f'{name}_state_dict': item for name, item in items.items() if item is not None}
+        missing = [key for key in items if key not in checkpoint]
+        if missing:
+            raise ValueError(f'{path} has no {", ".join(missing)}: load it without passing those in')
+
+        self.load_state_dict(checkpoint['model_state_dict'])
+        for key, item in items.items():
+            item.load_state_dict(checkpoint[key])
+        self.trainTrackers = checkpoint['train_trackers']
+        self.epochTrackers = checkpoint['epoch_trackers']
+        self.emaDecay = checkpoint.get('ema_decay', self.emaDecay)
+        self.emaShadow = checkpoint.get('ema_state_dict')
+        if self.emaShadow is not None:
+            self.emaShadow = {name: value.to(self.device) for name, value in self.emaShadow.items()}
+
+        return checkpoint['epoch'] + 1
+
+    def _isBestEpoch(self, epoch: int, validationLoss: Optional[float],
+                     earlyStopper: Optional[earlyStopping], annealers: List[paramAnnealer]) -> bool:
+        if earlyStopper is not None:
+            return earlyStopper.bestEpoch == epoch
+        if validationLoss is None or not all(annealer.isDone(epoch) for annealer in annealers):
+            return False
+        history = self.epochTrackers['valid'].trackers['totalLoss'].losses
+        return validationLoss <= min(loss for i, loss in enumerate(history)
+                                     if all(annealer.isDone(i) for annealer in annealers))
+
     def trainLoop(self,
                   trainDataLoader: torch.utils.data.DataLoader,
                   optimizer: torch.optim.Optimizer,
@@ -299,7 +381,15 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                   annealers: Optional[List[paramAnnealer]] = None,
                   gradientClippingNorm: Optional[float] = None,
                   emaDecay: Optional[float] = None,
-                  startEpoch: int = 0):
+                  startEpoch: int = 0,
+                  keepAllCheckpoints: bool = True):
+        """
+        :param keepAllCheckpoints: True writes <checkPointName>-<epoch>.model every
+               epoch. False keeps only <checkPointName>-latest.model and
+               <checkPointName>-best.model, overwriting them as training goes on.
+               Best is the earlyStopper's best epoch, or without one the lowest
+               validation loss once any annealing is done.
+        """
 
         if earlyStopper is not None and validDataLoader is None:
             raise ValueError("earlyStopping requires a validDataLoader to monitor")
@@ -313,10 +403,9 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
         annealers = annealers or []
         trainSize = len(trainDataLoader.dataset)
 
-        if startEpoch == 0:
-            self.trainTrackers.clear()
-            self.epochTrackers['train'].clear()
-            self.epochTrackers['valid'].clear()
+        self.trainTrackers.truncate(startEpoch * len(trainDataLoader))
+        self.epochTrackers['train'].truncate(startEpoch)
+        self.epochTrackers['valid'].truncate(startEpoch)
 
         pbar = range(startEpoch, epochs) if verbose else tqdm(range(startEpoch, epochs))
         for t in pbar:
@@ -373,18 +462,6 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                 else:
                     pbar.set_postfix({"validation loss": f'{validationLoss:>7f}'})
 
-            if checkpointPath:
-                assert(checkPointName is not None)
-                modelDict = {'epoch': t, 'model_state_dict': self.state_dict(),
-                             'optimizer_state_dict': optimizer.state_dict(),
-                             'train_trackers': self.trainTrackers,
-                             'epoch_trackers': self.epochTrackers}
-                if validationLoss is not None:
-                    modelDict['validation_loss'] = validationLoss
-                if self.emaShadow is not None:
-                    modelDict['ema_state_dict'] = self.emaShadow
-                torch.save(modelDict, checkpointPath + f'{checkPointName}-{t}.model')
-
             if scheduler:
                 if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
                     scheduler.step(validationLoss)
@@ -392,11 +469,23 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                     scheduler.step()
 
             stillAnnealing = any(not annealer.isDone(t) for annealer in annealers)
-            if earlyStopper is not None and not stillAnnealing:
-                if earlyStopper.step(validationLoss, t, self):
-                    print(f"Early stopping: no improvement in {earlyStopper.patience} epochs "
-                          f"(best={earlyStopper.best:>7f} @ epoch {earlyStopper.bestEpoch + 1})")
-                    break
+            shouldStop = (earlyStopper is not None and not stillAnnealing
+                          and earlyStopper.step(validationLoss, t, self))
+
+            # after the scheduler and stopper have stepped, so that resuming continues from here
+            if checkpointPath:
+                assert(checkPointName is not None)
+                prefix = checkpointPath + checkPointName
+                path = f'{prefix}-{t}.model' if keepAllCheckpoints else f'{prefix}-latest.model'
+                self.saveCheckpoint(path, t, optimizer, scheduler, earlyStopper)
+                if not keepAllCheckpoints and self._isBestEpoch(t, validationLoss, earlyStopper, annealers):
+                    shutil.copyfile(path, f'{prefix}-best.model.tmp')
+                    os.replace(f'{prefix}-best.model.tmp', f'{prefix}-best.model')
+
+            if shouldStop:
+                print(f"Early stopping: no improvement in {earlyStopper.patience} epochs "
+                      f"(best={earlyStopper.best:>7f} @ epoch {earlyStopper.bestEpoch + 1})")
+                break
 
         if earlyStopper is not None:
             earlyStopper.restore(self)

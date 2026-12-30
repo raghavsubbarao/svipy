@@ -1,6 +1,8 @@
 import abc
 import contextlib
 import copy
+import os
+import shutil
 
 import torch
 from tqdm.auto import tqdm
@@ -321,7 +323,9 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
         for name, item in (('optimizer', optimizer), ('scheduler', scheduler), ('early_stopper', earlyStopper)):
             if item is not None:
                 checkpoint[f'{name}_state_dict'] = item.state_dict()
-        torch.save(checkpoint, path)
+        # write to a temporary file first, so a crash cannot leave a broken checkpoint at path
+        torch.save(checkpoint, f'{path}.tmp')
+        os.replace(f'{path}.tmp', path)
 
     def loadCheckpoint(self, path: str,
                        optimizer: Optional[torch.optim.Optimizer] = None,
@@ -356,6 +360,16 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
 
         return checkpoint['epoch'] + 1
 
+    def _isBestEpoch(self, epoch: int, validationLoss: Optional[float],
+                     earlyStopper: Optional[earlyStopping], annealers: List[paramAnnealer]) -> bool:
+        if earlyStopper is not None:
+            return earlyStopper.bestEpoch == epoch
+        if validationLoss is None or not all(annealer.isDone(epoch) for annealer in annealers):
+            return False
+        history = self.epochTrackers['valid'].trackers['totalLoss'].losses
+        return validationLoss <= min(loss for i, loss in enumerate(history)
+                                     if all(annealer.isDone(i) for annealer in annealers))
+
     def trainLoop(self,
                   trainDataLoader: torch.utils.data.DataLoader,
                   optimizer: torch.optim.Optimizer,
@@ -367,7 +381,15 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
                   annealers: Optional[List[paramAnnealer]] = None,
                   gradientClippingNorm: Optional[float] = None,
                   emaDecay: Optional[float] = None,
-                  startEpoch: int = 0):
+                  startEpoch: int = 0,
+                  keepAllCheckpoints: bool = True):
+        """
+        :param keepAllCheckpoints: True writes <checkPointName>-<epoch>.model every
+               epoch. False keeps only <checkPointName>-latest.model and
+               <checkPointName>-best.model, overwriting them as training goes on.
+               Best is the earlyStopper's best epoch, or without one the lowest
+               validation loss once any annealing is done.
+        """
 
         if earlyStopper is not None and validDataLoader is None:
             raise ValueError("earlyStopping requires a validDataLoader to monitor")
@@ -453,8 +475,12 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
             # after the scheduler and stopper have stepped, so that resuming continues from here
             if checkpointPath:
                 assert(checkPointName is not None)
-                self.saveCheckpoint(checkpointPath + f'{checkPointName}-{t}.model', t,
-                                    optimizer, scheduler, earlyStopper)
+                prefix = checkpointPath + checkPointName
+                path = f'{prefix}-{t}.model' if keepAllCheckpoints else f'{prefix}-latest.model'
+                self.saveCheckpoint(path, t, optimizer, scheduler, earlyStopper)
+                if not keepAllCheckpoints and self._isBestEpoch(t, validationLoss, earlyStopper, annealers):
+                    shutil.copyfile(path, f'{prefix}-best.model.tmp')
+                    os.replace(f'{prefix}-best.model.tmp', f'{prefix}-best.model')
 
             if shouldStop:
                 print(f"Early stopping: no improvement in {earlyStopper.patience} epochs "

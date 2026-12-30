@@ -218,3 +218,31 @@ def testFailedSaveKeepsTheOldCheckpoint(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         scripted([]).saveCheckpoint(f'{tmp_path}/m-latest.model', 1)
     assert scripted([]).loadCheckpoint(f'{tmp_path}/m-latest.model') == 1
+
+
+# ------------------------ fixed validation draws ------------------------
+
+class noisy(regression):
+    def computeLoss(self, data):
+        return super().computeLoss(data + torch.randn_like(data))
+
+
+def runNoisy(lr=0.05, **kwargs):
+    torch.manual_seed(0)
+    model = noisy()
+    trainLoader = torch.utils.data.DataLoader(DATA.dataset, batch_size=8, shuffle=True)
+    validLoader = torch.utils.data.DataLoader(DATA.dataset, batch_size=8, shuffle=True)
+    model.trainLoop(trainLoader, torch.optim.SGD(model.parameters(), lr=lr), 4, validDataLoader=validLoader, **kwargs)
+    return model, model.epochTrackers['valid'].trackers['totalLoss'].losses
+
+
+def testValidationIsTheSameEveryEpochForAnUnchangedModel():
+    assert len(set(runNoisy(lr=0.)[1])) == 1
+    assert len(set(runNoisy(lr=0., validSeed=None)[1])) == 4
+
+
+def testValidSeedDoesNotAffectTraining():
+    (first, firstLosses), (second, secondLosses) = runNoisy(validSeed=0), runNoisy(validSeed=1)
+    assertSameTensors(first.state_dict(), second.state_dict())
+    assert firstLosses != secondLosses
+    assert len(set(histories(first)[0])) == 4  # training still draws afresh every epoch

@@ -100,6 +100,9 @@ class baseLossTracker:
     def clear(self):
         self.__losses = []
 
+    def truncate(self, n: int):
+        self.__losses = self.__losses[:n]
+
     def updateState(self, loss):
         self.__losses.append(loss)
 
@@ -135,6 +138,10 @@ class lossTrackerCollection:
     def clear(self):
         for tracker in self.__trackers.values():
             tracker.clear()
+
+    def truncate(self, n: int):
+        for tracker in self.__trackers.values():
+            tracker.truncate(n)
 
     def plot(self, axes: dict, **lineKwargs):
         """
@@ -313,10 +320,9 @@ class baseTorchModel(torch.nn.Module, abc.ABC):
         annealers = annealers or []
         trainSize = len(trainDataLoader.dataset)
 
-        if startEpoch == 0:
-            self.trainTrackers.clear()
-            self.epochTrackers['train'].clear()
-            self.epochTrackers['valid'].clear()
+        self.trainTrackers.truncate(startEpoch * len(trainDataLoader))
+        self.epochTrackers['train'].truncate(startEpoch)
+        self.epochTrackers['valid'].truncate(startEpoch)
 
         pbar = range(startEpoch, epochs) if verbose else tqdm(range(startEpoch, epochs))
         for t in pbar:
